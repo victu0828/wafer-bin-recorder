@@ -71,3 +71,7 @@ git diff v4.1 v5 --stat      看兩版之間改了哪些檔案
 ## 授權
 
 本專案採用 [MIT License](LICENSE)。
+
+---
+
+本工具在 AI 輔助下開發（Developed with AI assistance）。
