@@ -1,42 +1,67 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Wafer Bin 記錄工具 v2
+Wafer Bin 記錄工具 v3
 
 用途：手動記錄每片 wafer 在哪一台 Tool、哪一天量測時，各顆 die 的 bin 等級，
      並自動整理成「每個 bin 有哪些 die」的統計表，方便和機台資料庫比對。
 
 執行方式：雙擊 run_bin_recorder.bat（會自動找 Python），或  python bin_recorder.py
 需求：Python 3.7 以上、內建的 tkinter（不需要另外安裝套件）
-資料：自動存成同一個資料夾下的 bin_records.json（可直接沿用 v1 的資料檔）
+資料：自動存成同一個資料夾下的 bin_records.json（可直接沿用 v1、v2 的資料檔）
+設定：視窗大小、字體、外觀存成同一個資料夾下的 bin_recorder_settings.json
 
-v2 和 v1 的差別：
-  * 每筆記錄多一個 Tool 編號
-  * 「日期 + Tool + Wafer」視為一次獨立的量測，同一片 wafer 可以在不同機台、不同日期各記一次
-  * 匯出 CSV 多一種「Bin 數量表」：日期、Tool、Wafer ID、Bin、數量
+v3 新增：
+  * 匯入 CSV（讀回本程式匯出的「明細」或「Bin 統計表」）
+  * 編輯：改選取 die 的 bin、直接編輯某個 bin 的 die 清單
+  * 字體跟著視窗大小縮放，並記住上次的視窗大小、位置和字體
+  * 自動跟隨電腦的深色 / 淺色模式
 """
 
 import csv
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import traceback
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import date, datetime
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
-APP_VERSION = "v2"
+APP_VERSION = "v3"
 APP_TITLE = "Wafer Bin 記錄工具 " + APP_VERSION
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(BASE_DIR, "bin_records.json")
+SETTINGS_FILE = os.path.join(BASE_DIR, "bin_recorder_settings.json")
 ERROR_LOG = os.path.join(BASE_DIR, "bin_recorder_error.log")
 ALL = "全部"
-NO_TOOL = "(未填)"  # v1 舊資料沒有 Tool 編號時的顯示文字
+NO_TOOL = "(未填)"  # 沒有 Tool 編號的舊資料的顯示文字
 MAX_RANGE = 5000  # 單一範圍 (例如 1-5000) 最多允許的顆數，避免打錯字一次塞進太多
 
+# 字體縮放的基準：視窗是這個大小時，字體等於「基準字體」
+REF_W, REF_H = 1400, 780
+DEFAULT_BASE_FONT = 11
+MIN_FONT, MAX_FONT = 7, 36
+
 _FULLWIDTH = str.maketrans("０１２３４５６７８９，、；～－—–", "0123456789,,;~---")
+
+THEMES = {
+    "light": {
+        "bg": "#f1f3f5", "field": "#ffffff", "fg": "#1b1f24", "muted": "#5b6470",
+        "border": "#bfc5ce", "btn": "#e4e7eb", "btn_hover": "#d5dae1", "btn_press": "#c4cad3",
+        "sel": "#2f6fb5", "sel_fg": "#ffffff", "head": "#e1e5ea", "run": "#dbe4ee",
+        "odd": "#f5f7fa", "status": "#e6e9ed",
+    },
+    "dark": {
+        "bg": "#1e2126", "field": "#282c33", "fg": "#e6e8eb", "muted": "#9aa3ad",
+        "border": "#474d57", "btn": "#343943", "btn_hover": "#414754", "btn_press": "#4d5463",
+        "sel": "#3d74b8", "sel_fg": "#ffffff", "head": "#30353e", "run": "#363e4b",
+        "odd": "#2d3139", "status": "#272b32",
+    },
+}
 
 
 # ----------------------------------------------------------------------------
@@ -48,7 +73,7 @@ def parse_dies(text):
 
     回傳 (dies, bad)：dies 為不重複、保持輸入順序的整數清單；bad 為看不懂的片段。
     """
-    text = text.translate(_FULLWIDTH)
+    text = str(text).translate(_FULLWIDTH)
     text = re.sub(r"\s*([-~])\s*", r"\1", text)  # '1 - 5' 視為 '1-5'
     dies, bad, seen = [], [], set()
     for token in re.split(r"[,;\s]+", text):
@@ -77,13 +102,13 @@ def parse_dies(text):
 
 def parse_bin(text):
     """接受 '2'、'bin2'、'Bin 2'，回傳整數；看不懂則回傳 None。"""
-    m = re.fullmatch(r"(?:bin)?\s*(\d+)", text.translate(_FULLWIDTH).strip(), re.I)
+    m = re.fullmatch(r"(?:bin)?\s*(\d+)", str(text).translate(_FULLWIDTH).strip(), re.I)
     return int(m.group(1)) if m else None
 
 
 def parse_date(text):
     """接受 2026-12-10、2026/12/10、2026.12.10、20261210，回傳 'YYYY-MM-DD' 或 None。"""
-    text = text.translate(_FULLWIDTH).strip()
+    text = str(text).translate(_FULLWIDTH).strip()
     for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y%m%d"):
         try:
             return datetime.strptime(text, fmt).date().isoformat()
@@ -100,6 +125,10 @@ def natural_key(s):
 def run_key(r):
     """一次量測 = 日期 + Tool + Wafer。"""
     return (r["date"], r["tool"], r["wafer"])
+
+
+def rec_key(r):
+    return (r["date"], r["tool"], r["wafer"], r["die"])
 
 
 def run_sort_key(run):
@@ -155,36 +184,348 @@ def match_existing(value, existing):
     return value
 
 
+def load_settings(path=SETTINGS_FILE):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(settings, path=SETTINGS_FILE):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(settings, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass  # 設定存不了不影響記錄資料，安靜略過
+
+
+def system_is_dark():
+    """讀電腦目前是不是深色模式。讀不到（例如 Windows 7）就當作淺色。"""
+    try:
+        if sys.platform == "win32":
+            import winreg
+            with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+                return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+        if sys.platform == "darwin":
+            out = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"],
+                                 capture_output=True, text=True, timeout=2).stdout
+            return "dark" in out.lower()
+        out = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+                             capture_output=True, text=True, timeout=2).stdout
+        return "dark" in out.lower()
+    except Exception:
+        return False
+
+
+# ---- CSV 匯入 ---------------------------------------------------------------
+
+_HEADER_NAMES = {
+    "date": ("日期", "date"),
+    "tool": ("tool", "tool編號", "tool id", "toolid"),
+    "wafer": ("wafer id", "waferid", "wafer"),
+    "bin": ("bin",),
+    "die": ("die",),
+    "dies": ("die編號", "die 編號", "dies"),
+    "count": ("數量", "count"),
+}
+
+
+def read_csv_rows(path):
+    """讀 CSV。Excel 存的 CSV 可能是 UTF-8 也可能是 Big5，兩種都試。"""
+    with open(path, "rb") as f:
+        raw = f.read()
+    text = None
+    for enc in ("utf-8-sig", "cp950"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            pass
+    if text is None:
+        raise ValueError("檔案編碼看不懂（不是 UTF-8 也不是 Big5）")
+    first = text.split("\n", 1)[0]
+    delim = "\t" if first.count("\t") > first.count(",") else ","
+    return list(csv.reader(text.splitlines(), delimiter=delim))
+
+
+def parse_import_rows(rows):
+    """把 CSV 內容轉成記錄。
+
+    接受本程式匯出的「明細」（每顆 die 一列）和「Bin 統計表」（Die 編號清單一欄）。
+    回傳 (records, errors, notes)。errors 不是空的就代表檔案有問題，不應該匯入。
+    """
+    rows = [r for r in rows if any(c.strip() for c in r)]
+    if not rows:
+        return [], ["檔案是空的。"], []
+
+    cols = {}
+    for i, name in enumerate(rows[0]):
+        norm = re.sub(r"\s+", " ", name.replace("﻿", "").strip().lower())
+        for key, names in _HEADER_NAMES.items():
+            if norm in names or norm.replace(" ", "") in names:
+                cols.setdefault(key, i)
+    die_col = cols.get("dies", cols.get("die"))
+    missing = [label for key, label in (("date", "日期"), ("wafer", "Wafer ID"), ("bin", "Bin")) if key not in cols]
+    if die_col is None:
+        if "count" in cols and not missing:
+            return [], ["這個檔案是「Bin 數量表」，裡面只有數量、沒有 die 編號，無法匯入。\n"
+                        "請改用「明細」或「Bin 統計表」的 CSV。"], []
+        missing.append("Die 或 Die 編號")
+    if missing:
+        return [], ["第一列找不到這些欄位：%s。\n請使用本程式匯出的「明細」或「Bin 統計表」CSV。" % "、".join(missing)], []
+
+    def cell(row, key_or_idx):
+        idx = cols.get(key_or_idx) if isinstance(key_or_idx, str) else key_or_idx
+        return row[idx].strip() if idx is not None and idx < len(row) else ""
+
+    records, errors, notes = [], [], []
+    seen = {}  # (date, tool, wafer, die) -> (bin, 列號)
+    mismatch = 0
+    for n, row in enumerate(rows[1:], start=2):
+        d = parse_date(cell(row, "date"))
+        wafer = cell(row, "wafer")
+        b = parse_bin(cell(row, "bin"))
+        tool = cell(row, "tool")
+        if tool == NO_TOOL:
+            tool = ""
+        dies, bad = parse_dies(cell(row, die_col))
+        problems = []
+        if d is None:
+            problems.append("日期「%s」看不懂" % cell(row, "date"))
+        if not wafer:
+            problems.append("Wafer ID 是空的")
+        if b is None:
+            problems.append("Bin「%s」不是數字" % cell(row, "bin"))
+        if bad:
+            problems.append("Die「%s」看不懂" % "、".join(bad[:5]))
+        elif not dies:
+            problems.append("沒有 Die 編號")
+        if problems:
+            errors.append("第 %d 列：%s" % (n, "；".join(problems)))
+            continue
+        cnt = cell(row, "count")
+        if cnt and cnt.isdigit() and int(cnt) != len(dies):
+            mismatch += 1
+        for die in dies:
+            key = (d, tool.lower(), wafer.lower(), die)
+            if key in seen:
+                if seen[key][0] != b:
+                    errors.append("第 %d 列：die %d 在第 %d 列已經是 Bin %d，這裡又寫成 Bin %d"
+                                  % (n, die, seen[key][1], seen[key][0], b))
+                continue
+            seen[key] = (b, n)
+            records.append({"date": d, "tool": tool, "wafer": wafer, "die": die, "bin": b})
+    if mismatch:
+        notes.append("有 %d 列的「數量」和 Die 清單的顆數不一樣，以 Die 清單為準。" % mismatch)
+    if not records and not errors:
+        errors.append("檔案裡沒有任何資料列。")
+    return records, errors, notes
+
+
 # ----------------------------------------------------------------------------
 # 視窗
 # ----------------------------------------------------------------------------
+
+class TextDialog(tk.Toplevel):
+    """跟著主視窗外觀的輸入對話框（單行或多行）。結果放在 self.result，取消時是 None。"""
+
+    def __init__(self, app, title, prompt, initial="", multiline=False):
+        super().__init__(app)
+        self.result = None
+        self.multiline = multiline
+        self.title(title)
+        self.configure(bg=app.colors["bg"])
+        self.transient(app)
+
+        frm = ttk.Frame(self, padding=14)
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(0, weight=1)
+        ttk.Label(frm, text=prompt, justify="left").grid(row=0, column=0, sticky="w")
+        if multiline:
+            frm.rowconfigure(1, weight=1)
+            self.text = tk.Text(frm, width=64, height=8, wrap="word", font="TkTextFont",
+                                relief="solid", borderwidth=1, padx=6, pady=4, undo=True)
+            app.style_text(self.text)
+            self.text.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+            self.text.insert("1.0", initial)
+            self.text.bind("<Control-Return>", lambda e: self._ok() or "break")
+            focus = self.text
+        else:
+            self.var = tk.StringVar(value=initial)
+            focus = ttk.Entry(frm, textvariable=self.var, width=32)
+            focus.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+            focus.select_range(0, "end")
+            focus.bind("<Return>", lambda e: self._ok())
+        btns = ttk.Frame(frm)
+        btns.grid(row=2, column=0, sticky="e", pady=(12, 0))
+        ok_text = "確定 (Ctrl+Enter)" if multiline else "確定 (Enter)"
+        ttk.Button(btns, text=ok_text, style="Add.TButton", command=self._ok).pack(side="left", padx=4)
+        ttk.Button(btns, text="取消 (Esc)", command=self.destroy).pack(side="left")
+        self.bind("<Escape>", lambda e: self.destroy())
+
+        self.update_idletasks()  # 放在主視窗中間偏上
+        x = app.winfo_rootx() + max(0, (app.winfo_width() - self.winfo_reqwidth()) // 2)
+        y = app.winfo_rooty() + max(0, (app.winfo_height() - self.winfo_reqheight()) // 3)
+        self.geometry("+%d+%d" % (x, y))
+        self.wait_visibility()
+        app.apply_titlebar(self)
+        focus.focus_set()
+        self.grab_set()
+        self.wait_window()
+
+    def _ok(self):
+        self.result = self.text.get("1.0", "end").strip() if self.multiline else self.var.get().strip()
+        self.destroy()
+
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_TITLE)
-        self.geometry("1400x780")
-        self.minsize(1100, 600)
+        self.settings = load_settings()
 
         self.records = []
         self.sort_col = "date"
         self.sort_desc = False
         self.sum_runs = {}  # 統計表 iid -> (date, tool, wafer)
         self.sum_bins = {}  # 統計表 iid -> (bin, dies)
-        self.font_size = 11
+        self.rec_rows = {}  # 明細表 iid -> (date, tool, wafer, die)
+        self.menus = []
+        self._cfg_job = None
+        self._fit_job = None
+        self._poll_job = None
 
+        # 螢幕 DPI 相對於 96 dpi 的倍率；高 DPI 螢幕上同樣的字需要更多像素
+        self.dpi_k = max(0.5, self.winfo_fpixels("1i") / 96.0)
+
+        self.base_font = self._clamp(self.settings.get("base_font", DEFAULT_BASE_FONT), 7, 24, DEFAULT_BASE_FONT)
+        self.font_size = self.base_font
+        self.var_autoscale = tk.BooleanVar(value=bool(self.settings.get("auto_scale", True)))
+        theme = self.settings.get("theme", "auto")
+        self.var_theme = tk.StringVar(value=theme if theme in ("auto", "light", "dark") else "auto")
+        self.dark = False
+        self.colors = THEMES["light"]
+
+        self._restore_geometry()
         self._setup_style()
         self._build_ui()
+        self._apply_theme(force=True)
         self._load()
         if self.records:  # 預設帶入上次用的 Tool
             self.var_tool.set(self.records[-1]["tool"])
         self._refresh()
         (self.ent_wafer if self.var_tool.get() else self.ent_tool).focus_set()
 
-    # ---- 外觀 ---------------------------------------------------------------
+        self.bind("<Configure>", self._on_configure)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._cfg_job = self.after(50, self._after_resize)
+        self._poll_job = self.after(2000, self._poll_theme)
+
+    @staticmethod
+    def _clamp(value, lo, hi, default):
+        try:
+            return max(lo, min(hi, int(value)))
+        except (TypeError, ValueError):
+            return default
+
+    # ---- 視窗大小、位置 ------------------------------------------------------
+
+    def _screen_bounds(self):
+        """整個桌面（含多螢幕）的範圍：(x, y, w, h)。"""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                gm = ctypes.windll.user32.GetSystemMetrics
+                w, h = gm(78), gm(79)
+                if w > 0 and h > 0:
+                    return gm(76), gm(77), w, h
+            except Exception:
+                pass
+        return 0, 0, self.winfo_screenwidth(), self.winfo_screenheight()
+
+    def _restore_geometry(self):
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w = min(int(REF_W * self.dpi_k), int(sw * 0.92))
+        h = min(int(REF_H * self.dpi_k), int(sh * 0.86))
+        pos = ""
+        m = re.fullmatch(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", str(self.settings.get("geometry", "")))
+        if m:
+            bx, by, bw, bh = self._screen_bounds()
+            w = max(int(860 * self.dpi_k), min(int(m.group(1)), bw))
+            h = max(int(480 * self.dpi_k), min(int(m.group(2)), bh))
+            x, y = int(m.group(3).replace("+", "")), int(m.group(4).replace("+", ""))
+            # 上次的位置如果已經不在畫面上（例如外接螢幕拔掉了），就交給系統決定位置
+            if bx - w + 120 <= x <= bx + bw - 120 and by <= y <= by + bh - 80:
+                pos = "+%d+%d" % (x, y)
+        self.geometry("%dx%d%s" % (w, h, pos))
+        self.minsize(int(860 * self.dpi_k), int(480 * self.dpi_k))
+        self._normal_geom = self.geometry()
+        if self.settings.get("maximized"):
+            self.after(0, lambda: self._set_zoomed(True))
+
+    def _is_zoomed(self):
+        try:
+            if self.state() == "zoomed":
+                return True
+            return bool(self.attributes("-zoomed"))
+        except tk.TclError:
+            return False
+
+    def _set_zoomed(self, on):
+        try:
+            self.state("zoomed" if on else "normal")
+        except tk.TclError:
+            try:
+                self.attributes("-zoomed", on)
+            except tk.TclError:
+                pass
+
+    def _on_configure(self, event):
+        if event.widget is not self:
+            return
+        if self._cfg_job:
+            self.after_cancel(self._cfg_job)
+        self._cfg_job = self.after(120, self._after_resize)  # 拖拉過程中不要每一格都重算
+
+    def _after_resize(self):
+        self._cfg_job = None
+        if not self._is_zoomed() and self.state() == "normal":
+            self._normal_geom = self.geometry()
+        self._update_font_for_window()
+
+    def _on_close(self):
+        self.settings.update({
+            "geometry": self._normal_geom,
+            "maximized": self._is_zoomed(),
+            "base_font": self.base_font,
+            "auto_scale": bool(self.var_autoscale.get()),
+            "theme": self.var_theme.get(),
+        })
+        save_settings(self.settings)
+        self.destroy()
+
+    def destroy(self):
+        for job in (self._cfg_job, self._fit_job, self._poll_job):  # 關閉前取消還在排隊的工作
+            if job:
+                try:
+                    self.after_cancel(job)
+                except tk.TclError:
+                    pass
+        self._cfg_job = self._fit_job = self._poll_job = None
+        super().destroy()
+
+    # ---- 字體 ---------------------------------------------------------------
 
     def _setup_style(self):
         self.style = ttk.Style(self)
+        try:
+            self.style.theme_use("clam")  # 這個佈景可以完整改顏色，深色模式才做得出來
+        except tk.TclError:
+            pass
         families = set(tkfont.families(self))
         family = None
         for name in ("Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC"):
@@ -198,55 +539,176 @@ class App(tk.Tk):
         self.bold_font = tkfont.nametofont("TkDefaultFont").copy()
         self.bold_font.configure(weight="bold")
         self.option_add("*TCombobox*Listbox.font", "TkDefaultFont")
-
-        # Tk 8.6.9 的 Treeview 列底色不生效問題的修正
-        def fixed_map(option):
-            return [e for e in self.style.map("Treeview", query_opt=option)
-                    if e[:2] != ("!disabled", "!selected")]
-        self.style.map("Treeview", foreground=fixed_map("foreground"), background=fixed_map("background"))
-
         self._apply_font_size()
 
     def _apply_font_size(self):
         for f in self.fonts:
             f.configure(size=self.font_size)
         self.bold_font.configure(size=self.font_size)
-        row_h = tkfont.nametofont("TkDefaultFont").metrics("linespace") + 10
+        row_h = tkfont.nametofont("TkDefaultFont").metrics("linespace") + max(4, int(self.font_size * 0.8))
         self.style.configure("Treeview", rowheight=row_h)
         self.style.configure("Treeview.Heading", font=self.bold_font)
         self.style.configure("Add.TButton", font=self.bold_font)
         self._apply_column_widths()
 
     def _apply_column_widths(self):
-        """欄寬跟著字體大小算，放大字體時內容才不會被切掉。"""
+        """欄寬跟著字體大小算，字體變大時內容才不會被切掉。"""
         if not hasattr(self, "tree_rec"):
             return
         m = self.bold_font.measure
-        w_date = m("2026-12-10") + 22
-        w_tool = m("TOOL-00") + 22
-        w_wafer = m("WAFER-00") + 22
-        w_small = m("Bin ▼") + 24
-        self.tree_sum.column("#0", width=m("2026-12-10　TOOL-00　WAFER-00") + 44, minwidth=120, stretch=False)
-        self.tree_sum.column("count", width=m("數量") + 30, minwidth=50, stretch=False)
+        pad = m("00")
+        w_date = m("2026-12-10") + pad
+        w_tool = m("TOOL-00") + pad
+        w_wafer = m("WAFER-00") + pad
+        w_small = m("Bin ▼") + pad
+        self.tree_sum.column("#0", width=m("2026-12-10　TOOL-00　WAFER-00") + pad * 2 + 20, minwidth=100, stretch=False)
+        self.tree_sum.column("count", width=m("數量") + pad * 2, minwidth=40, stretch=False)
         self.tree_sum.column("dies", width=m("0") * 40, minwidth=60, stretch=True)
+        self._rec_need = w_date + w_tool + w_wafer + w_small * 2
         for col, width, stretch in (
             ("date", w_date, False), ("tool", w_tool, False), ("wafer", w_wafer, True),
             ("die", w_small, False), ("bin", w_small, False),
         ):
-            self.tree_rec.column(col, width=width, minwidth=width if not stretch else 60, stretch=stretch)
+            self.tree_rec.column(col, width=width, minwidth=width if not stretch else 50, stretch=stretch)
+
+    def _update_font_for_window(self):
+        """字體 = 基準字體 x 視窗相對於基準大小的比例。"""
+        scale = 1.0
+        if self.var_autoscale.get():
+            w, h = self.winfo_width(), self.winfo_height()
+            if w > 1 and h > 1:
+                scale = min(w / (REF_W * self.dpi_k), h / (REF_H * self.dpi_k))
+        size = max(MIN_FONT, min(MAX_FONT, int(round(self.base_font * scale))))
+        if size != self.font_size:
+            self.font_size = size
+            self._apply_font_size()
+        if self._fit_job is None:
+            self._fit_job = self.after_idle(self._fit_detail_pane)
 
     def _zoom(self, delta):
-        self.font_size = max(8, min(28, self.font_size + delta))
-        self._apply_font_size()
-        self.after_idle(self._fit_detail_pane)
+        self.base_font = max(7, min(24, self.base_font + delta))
+        self._update_font_for_window()
+        self.var_status.set("基準字體 %d（目前顯示 %d）" % (self.base_font, self.font_size))
 
     def _fit_detail_pane(self):
-        """字體變大或變小後，把分隔線移到右邊明細表剛好放得下所有欄位的位置。"""
+        """把分隔線移到右邊明細表剛好放得下所有欄位的位置。"""
+        self._fit_job = None
         self.update_idletasks()
-        need = sum(int(self.tree_rec.column(c, "width")) for c in self.rec_names) + 70
         total = self.paned.winfo_width()
-        if total > need + 200:
-            self.paned.sashpos(0, total - need)
+        if total <= 1:
+            return
+        need = self._rec_need + int(self.font_size * 5) + 24  # 欄位 + 捲軸 + 邊框
+        self.paned.sashpos(0, max(total - need, int(total * 0.42)))
+
+    # ---- 外觀（深色 / 淺色）--------------------------------------------------
+
+    def _want_dark(self):
+        mode = self.var_theme.get()
+        return system_is_dark() if mode == "auto" else mode == "dark"
+
+    def _poll_theme(self):
+        """每隔幾秒看一次系統設定，電腦切換深淺色時程式跟著換。"""
+        if self.var_theme.get() == "auto":
+            self._apply_theme()
+        self._poll_job = self.after(2000 if sys.platform == "win32" else 6000, self._poll_theme)
+
+    def _apply_theme(self, force=False):
+        dark = self._want_dark()
+        if dark == self.dark and not force:
+            return
+        self.dark = dark
+        c = self.colors = THEMES["dark" if dark else "light"]
+        st = self.style
+
+        st.configure(".", background=c["bg"], foreground=c["fg"], bordercolor=c["border"],
+                     darkcolor=c["bg"], lightcolor=c["bg"], troughcolor=c["bg"],
+                     fieldbackground=c["field"], insertcolor=c["fg"],
+                     selectbackground=c["sel"], selectforeground=c["sel_fg"], focuscolor=c["sel"])
+        st.map(".", foreground=[("disabled", c["muted"])])
+        st.configure("TLabelframe", background=c["bg"], bordercolor=c["border"])
+        st.configure("TLabelframe.Label", background=c["bg"], foreground=c["fg"])
+        st.configure("Muted.TLabel", foreground=c["muted"])
+        st.configure("Status.TLabel", background=c["status"], foreground=c["fg"])
+        for name in ("TButton", "TMenubutton"):
+            st.configure(name, background=c["btn"], foreground=c["fg"], bordercolor=c["border"],
+                         lightcolor=c["btn"], darkcolor=c["btn"], arrowcolor=c["fg"], padding=(8, 3))
+            st.map(name,
+                   background=[("pressed", c["btn_press"]), ("active", c["btn_hover"])],
+                   lightcolor=[("pressed", c["btn_press"]), ("active", c["btn_hover"])],
+                   darkcolor=[("pressed", c["btn_press"]), ("active", c["btn_hover"])])
+        st.configure("TEntry", fieldbackground=c["field"], foreground=c["fg"], bordercolor=c["border"],
+                     lightcolor=c["field"], darkcolor=c["field"], insertcolor=c["fg"])
+        st.map("TEntry", bordercolor=[("focus", c["sel"])])
+        st.configure("TCombobox", fieldbackground=c["field"], background=c["btn"], foreground=c["fg"],
+                     arrowcolor=c["fg"], bordercolor=c["border"], lightcolor=c["field"], darkcolor=c["field"],
+                     insertcolor=c["fg"])
+        st.map("TCombobox",
+               fieldbackground=[("readonly", c["field"])],
+               foreground=[("readonly", c["fg"])],
+               selectbackground=[("readonly", c["field"])],
+               selectforeground=[("readonly", c["fg"])],
+               background=[("active", c["btn_hover"])],
+               bordercolor=[("focus", c["sel"])])
+        st.configure("Treeview", background=c["field"], fieldbackground=c["field"], foreground=c["fg"],
+                     bordercolor=c["border"], lightcolor=c["border"], darkcolor=c["border"])
+        st.map("Treeview", background=[("selected", c["sel"])], foreground=[("selected", c["sel_fg"])])
+        st.configure("Treeview.Heading", background=c["head"], foreground=c["fg"], bordercolor=c["border"],
+                     lightcolor=c["head"], darkcolor=c["head"])
+        st.map("Treeview.Heading", background=[("active", c["btn_hover"])])
+        st.configure("TScrollbar", background=c["btn"], troughcolor=c["bg"], bordercolor=c["bg"],
+                     arrowcolor=c["fg"], lightcolor=c["btn"], darkcolor=c["btn"])
+        st.map("TScrollbar", background=[("disabled", c["bg"]), ("active", c["btn_hover"])],
+               arrowcolor=[("disabled", c["border"])])
+        st.configure("TPanedwindow", background=c["bg"])
+        st.configure("Sash", sashthickness=8)
+
+        self.configure(bg=c["bg"])
+        self.style_text(self.txt_dies)
+        for menu in self.menus:
+            menu.configure(bg=c["field"], fg=c["fg"], activebackground=c["sel"], activeforeground=c["sel_fg"],
+                           selectcolor=c["fg"], disabledforeground=c["muted"], relief="flat", borderwidth=1)
+        self.tree_sum.tag_configure("run", background=c["run"], font=self.bold_font)
+        self.tree_sum.tag_configure("bin", background=c["field"])
+        self.tree_rec.tag_configure("even", background=c["field"])
+        self.tree_rec.tag_configure("odd", background=c["odd"])
+
+        # 下拉選單的清單是另外一個小視窗，要個別改顏色
+        for opt, key in (("background", "field"), ("foreground", "fg"),
+                         ("selectBackground", "sel"), ("selectForeground", "sel_fg")):
+            self.option_add("*TCombobox*Listbox." + opt, c[key])
+        for cb in self.comboboxes:
+            try:
+                pop = self.tk.eval("ttk::combobox::PopdownWindow %s" % cb)
+                self.tk.call(pop + ".f.l", "configure", "-background", c["field"], "-foreground", c["fg"],
+                             "-selectbackground", c["sel"], "-selectforeground", c["sel_fg"])
+            except tk.TclError:
+                pass
+        self.after(30, lambda: self.apply_titlebar(self))
+
+    def style_text(self, widget):
+        c = self.colors
+        widget.configure(bg=c["field"], fg=c["fg"], insertbackground=c["fg"],
+                         selectbackground=c["sel"], selectforeground=c["sel_fg"],
+                         relief="flat", borderwidth=0, highlightthickness=1,
+                         highlightbackground=c["border"], highlightcolor=c["sel"])
+
+    def apply_titlebar(self, window):
+        """Windows 10 / 11：把視窗標題列也換成深色或淺色。其他系統略過。"""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
+            value = ctypes.c_int(1 if self.dark else 0)
+            for attr in (20, 19):  # 20 是新版 Windows 的代號，19 是較舊的 Windows 10
+                if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                        hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)) == 0:
+                    break
+        except Exception:
+            pass
+
+    def _on_theme_menu(self):
+        self._apply_theme()
 
     # ---- 版面 ---------------------------------------------------------------
 
@@ -289,14 +751,14 @@ class App(tk.Tk):
             .grid(row=1, column=9, pady=(8, 0))
 
         ttk.Label(
-            box, foreground="#555555",
+            box, style="Muted.TLabel",
             text="Die 可一次輸入多顆：用逗號或空白分隔，連續編號可寫成 1-5。例如  3, 5, 7-9, 12",
         ).grid(row=2, column=0, columnspan=10, sticky="w", pady=(6, 0))
 
         for w in (self.ent_date, self.ent_tool, self.ent_wafer, self.ent_bin, self.ent_dies):
             w.bind("<Return>", lambda e: self._add())
 
-        # 工具列：篩選 + 匯出
+        # 工具列：篩選 + 匯入匯出 + 設定
         bar = ttk.Frame(self, padding=(10, 2))
         bar.grid(row=1, column=0, sticky="ew")
         bar.columnconfigure(8, weight=1)
@@ -319,16 +781,36 @@ class App(tk.Tk):
         for cmb in (self.cmb_f_date, self.cmb_f_tool, self.cmb_f_wafer):
             cmb.bind("<<ComboboxSelected>>", lambda e: self._refresh())
         ttk.Button(bar, text="清除篩選", command=self._clear_filters).grid(row=0, column=6)
+        self.comboboxes = [self.ent_tool, self.ent_wafer, self.cmb_f_date, self.cmb_f_tool, self.cmb_f_wafer]
 
         right = ttk.Frame(bar)
         right.grid(row=0, column=9, sticky="e")
-        mb = ttk.Menubutton(right, text="匯出 CSV ▾")
+        ttk.Button(right, text="匯入 CSV", command=self._import_csv).pack(side="left", padx=2)
+
+        mb = ttk.Menubutton(right, text="匯出 CSV", width=9)
         menu = tk.Menu(mb, tearoff=False)
         menu.add_command(label="Bin 數量表（日期、Tool、Wafer ID、Bin、數量）", command=self._export_counts)
-        menu.add_command(label="Bin 統計表（多一欄 Die 編號清單）", command=self._export_summary)
-        menu.add_command(label="明細（每顆 die 一列）", command=self._export_detail)
+        menu.add_command(label="Bin 統計表（多一欄 Die 編號清單，可以再匯入）", command=self._export_summary)
+        menu.add_command(label="明細（每顆 die 一列，可以再匯入）", command=self._export_detail)
         mb["menu"] = menu
         mb.pack(side="left", padx=2)
+        self.menus.append(menu)
+
+        mb2 = ttk.Menubutton(right, text="設定", width=5)
+        menu2 = tk.Menu(mb2, tearoff=False)
+        menu2.add_radiobutton(label="外觀：跟隨電腦的深色 / 淺色設定", value="auto",
+                              variable=self.var_theme, command=self._on_theme_menu)
+        menu2.add_radiobutton(label="外觀：固定淺色", value="light",
+                              variable=self.var_theme, command=self._on_theme_menu)
+        menu2.add_radiobutton(label="外觀：固定深色", value="dark",
+                              variable=self.var_theme, command=self._on_theme_menu)
+        menu2.add_separator()
+        menu2.add_checkbutton(label="字體跟著視窗大小縮放", variable=self.var_autoscale,
+                              command=self._update_font_for_window)
+        mb2["menu"] = menu2
+        mb2.pack(side="left", padx=2)
+        self.menus.append(menu2)
+
         ttk.Button(right, text="A-", width=3, command=lambda: self._zoom(-1)).pack(side="left", padx=(12, 2))
         ttk.Button(right, text="A+", width=3, command=lambda: self._zoom(1)).pack(side="left", padx=2)
 
@@ -351,18 +833,11 @@ class App(tk.Tk):
         sb = ttk.Scrollbar(left, orient="vertical", command=self.tree_sum.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.tree_sum.configure(yscrollcommand=sb.set)
-        self.tree_sum.tag_configure("run", background="#dfe6ee", font=self.bold_font)
-        self.tree_sum.tag_configure("bin", background="#ffffff")
         self.tree_sum.bind("<<TreeviewSelect>>", lambda e: self._show_selected_summary())
+        self.tree_sum.bind("<Double-1>", self._on_summary_double_click)
 
         self.lbl_sel = ttk.Label(left, font=self.bold_font)
         self.lbl_sel.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 2))
-
-        btns = ttk.Frame(left)
-        btns.grid(row=3, column=0, columnspan=2, sticky="e", pady=(6, 0))
-        ttk.Button(btns, text="複製 Die 清單", command=self._copy_dies).pack(side="left", padx=2)
-        ttk.Button(btns, text="修改 Tool 編號", command=self._rename_tool).pack(side="left", padx=2)
-        ttk.Button(btns, text="刪除這次量測", command=self._delete_run).pack(side="left", padx=2)
 
         self.txt_dies = tk.Text(left, height=4, wrap="word", state="disabled",
                                 font="TkTextFont", relief="solid", borderwidth=1, padx=6, pady=4)
@@ -371,7 +846,14 @@ class App(tk.Tk):
         sb2.grid(row=2, column=1, sticky="ns")
         self.txt_dies.configure(yscrollcommand=sb2.set)
 
-        rightf = ttk.LabelFrame(paned, text="明細（點欄位名稱可排序）", padding=6)
+        btns = ttk.Frame(left)
+        btns.grid(row=3, column=0, columnspan=2, sticky="e", pady=(6, 0))
+        ttk.Button(btns, text="編輯 Die 清單", command=self._edit_bin_dies).pack(side="left", padx=2)
+        ttk.Button(btns, text="複製 Die 清單", command=self._copy_dies).pack(side="left", padx=2)
+        ttk.Button(btns, text="修改 Tool 編號", command=self._rename_tool).pack(side="left", padx=2)
+        ttk.Button(btns, text="刪除這次量測", command=self._delete_run).pack(side="left", padx=2)
+
+        rightf = ttk.LabelFrame(paned, text="明細（點欄位名稱排序，雙擊改 Bin）", padding=6)
         rightf.columnconfigure(0, weight=1)
         rightf.rowconfigure(0, weight=1)
 
@@ -385,10 +867,13 @@ class App(tk.Tk):
         sb3 = ttk.Scrollbar(rightf, orient="vertical", command=self.tree_rec.yview)
         sb3.grid(row=0, column=1, sticky="ns")
         self.tree_rec.configure(yscrollcommand=sb3.set)
-        self.tree_rec.tag_configure("odd", background="#f5f7fa")
         self.tree_rec.bind("<Delete>", lambda e: self._delete_selected())
-        ttk.Button(rightf, text="刪除選取的明細 (Delete)", command=self._delete_selected) \
-            .grid(row=1, column=0, columnspan=2, sticky="e", pady=(6, 0))
+        self.tree_rec.bind("<Double-1>", self._on_record_double_click)
+
+        btns2 = ttk.Frame(rightf)
+        btns2.grid(row=1, column=0, columnspan=2, sticky="e", pady=(6, 0))
+        ttk.Button(btns2, text="改選取的 Bin", command=self._change_bin_selected).pack(side="left", padx=2)
+        ttk.Button(btns2, text="刪除選取 (Delete)", command=self._delete_selected).pack(side="left", padx=2)
 
         # 視窗縮放時由左邊的統計表吸收寬度變化，右邊明細維持剛好放得下所有欄位
         paned.add(left, weight=1)
@@ -396,7 +881,7 @@ class App(tk.Tk):
 
         # 狀態列
         self.var_status = tk.StringVar()
-        ttk.Label(self, textvariable=self.var_status, relief="sunken", anchor="w", padding=(8, 3)) \
+        ttk.Label(self, textvariable=self.var_status, style="Status.TLabel", anchor="w", padding=(8, 3)) \
             .grid(row=3, column=0, sticky="ew")
 
         self._apply_column_widths()
@@ -404,6 +889,11 @@ class App(tk.Tk):
         self.bind("<Control-plus>", lambda e: self._zoom(1))
         self.bind("<Control-equal>", lambda e: self._zoom(1))
         self.bind("<Control-minus>", lambda e: self._zoom(-1))
+
+    # ---- 對話框（測試時可以替換）----------------------------------------------
+
+    def ask_text(self, title, prompt, initial="", multiline=False):
+        return TextDialog(self, title, prompt, initial, multiline).result
 
     # ---- 資料存取 -----------------------------------------------------------
 
@@ -550,7 +1040,138 @@ class App(tk.Tk):
         self.var_status.set("，".join(parts))
         self.ent_dies.focus_set()
 
-    # ---- 刪除 / 修改 --------------------------------------------------------
+    # ---- 編輯 ---------------------------------------------------------------
+
+    def _on_record_double_click(self, event):
+        if self.tree_rec.identify_region(event.x, event.y) == "cell":
+            self._change_bin_selected()
+
+    def _on_summary_double_click(self, event):
+        iid = self.tree_sum.identify_row(event.y)
+        if iid in self.sum_bins:
+            self.tree_sum.selection_set(iid)
+            self._edit_bin_dies()
+            return "break"
+        return None
+
+    def _change_bin_selected(self):
+        """把明細表選取的那幾顆 die 改成另一個 bin。"""
+        sel = self.tree_rec.selection()
+        if not sel:
+            messagebox.showinfo(APP_TITLE, "請先在右邊的明細表選取要改的 die（可按住 Ctrl 或 Shift 多選）。")
+            return
+        keys = {self.rec_rows[iid] for iid in sel}
+        targets = [r for r in self.records if rec_key(r) in keys]
+        current = sorted({r["bin"] for r in targets})
+        initial = str(current[0]) if len(current) == 1 else ""
+        text = initial
+        while True:
+            text = self.ask_text(
+                "改 Bin",
+                "選取了 %d 顆 die，目前是 Bin %s。\n要改成 Bin 幾？" % (len(targets), "、".join(map(str, current))),
+                text)
+            if text is None:
+                return
+            new_bin = parse_bin(text)
+            if new_bin is not None:
+                break
+            messagebox.showwarning(APP_TITLE, "Bin 請輸入數字，例如 2。")
+        changed = 0
+        for r in targets:
+            if r["bin"] != new_bin:
+                r["bin"] = new_bin
+                changed += 1
+        if not changed:
+            self.var_status.set("選取的 die 本來就是 Bin %d，沒有變更" % new_bin)
+            return
+        if self._save():
+            self._refresh()
+            self._select_records(keys)
+            self.var_status.set("已把 %d 顆 die 改成 Bin %d" % (changed, new_bin))
+
+    def _select_records(self, keys):
+        iids = [iid for iid, key in self.rec_rows.items() if key in keys]
+        if iids:
+            self.tree_rec.selection_set(iids)
+            self.tree_rec.see(iids[0])
+
+    def _edit_bin_dies(self):
+        """直接編輯某次量測、某個 bin 底下有哪些 die。"""
+        sel = self.tree_sum.selection()
+        if not sel or sel[0] not in self.sum_bins:
+            messagebox.showinfo(APP_TITLE, "請先在左邊的統計表點選一個 Bin 的列。")
+            return
+        run = self.sum_runs[sel[0]]
+        b, old_dies = self.sum_bins[sel[0]]
+        d, tool, wafer = run
+        text = ", ".join(map(str, old_dies))
+        while True:
+            text = self.ask_text(
+                "編輯 Die 清單",
+                "%s　Tool %s　Wafer %s　Bin %d\n\n"
+                "直接增加或刪掉 die 編號，改完按確定。\n"
+                "用逗號或空白分隔，連續編號可寫成 1-5。" % (d, tool_text(tool), wafer, b),
+                text, multiline=True)
+            if text is None:
+                return
+            dies, bad = parse_dies(text)
+            if not bad:
+                break
+            messagebox.showwarning(APP_TITLE, "下面這些看不懂，請修正：\n\n" + "、".join(bad[:20]))
+
+        old, new = set(old_dies), set(dies)
+        removed, added = old - new, new - old
+        if not removed and not added:
+            self.var_status.set("Die 清單沒有變更")
+            return
+        in_run = {r["die"]: r for r in self.records if run_key(r) == run}
+        moving = sorted((die for die in added if die in in_run), key=int)  # 這幾顆目前在別的 bin
+        fresh = added - set(moving)
+
+        move = False
+        if moving:
+            lines = ["Die %d：目前是 Bin %d" % (die, in_run[die]["bin"]) for die in moving[:15]]
+            if len(moving) > 15:
+                lines.append("...另外還有 %d 顆" % (len(moving) - 15))
+            ans = messagebox.askyesnocancel(
+                APP_TITLE,
+                "你加進來的 die 裡，有 %d 顆在這次量測已經記錄成別的 bin：\n\n%s\n\n"
+                "要把它們搬到 Bin %d 嗎？\n\n是：搬到 Bin %d\n否：這幾顆維持原樣\n取消：全部都不要改"
+                % (len(moving), "\n".join(lines), b, b))
+            if ans is None:
+                return
+            move = ans
+        if removed:
+            shown = ", ".join(map(str, sorted(removed)[:30])) + (" ..." if len(removed) > 30 else "")
+            if not messagebox.askyesno(
+                    APP_TITLE,
+                    "會從 Bin %d 移除 %d 顆 die，這些 die 的記錄會被刪除：\n\n%s\n\n確定嗎？"
+                    % (b, len(removed), shown)):
+                return
+
+        self.records = [r for r in self.records if not (run_key(r) == run and r["bin"] == b and r["die"] in removed)]
+        for die in sorted(fresh):
+            self.records.append({"date": d, "tool": tool, "wafer": wafer, "die": die, "bin": b})
+        moved = 0
+        if move:
+            for die in moving:
+                in_run[die]["bin"] = b
+                moved += 1
+        if not (removed or fresh or moved):
+            self.var_status.set("Die 清單沒有變更")
+            return
+        if self._save():
+            self._refresh(select=(run, b))
+            parts = []
+            if fresh:
+                parts.append("新增 %d 顆" % len(fresh))
+            if moved:
+                parts.append("從別的 bin 搬入 %d 顆" % moved)
+            if removed:
+                parts.append("移除 %d 顆" % len(removed))
+            self.var_status.set("Bin %d：%s" % (b, "，".join(parts)))
+
+    # ---- 刪除 / 修改 Tool ----------------------------------------------------
 
     def _delete_selected(self):
         sel = self.tree_rec.selection()
@@ -560,7 +1181,7 @@ class App(tk.Tk):
         keys = {self.rec_rows[iid] for iid in sel}
         if not messagebox.askyesno(APP_TITLE, "確定要刪除選取的 %d 筆記錄嗎？" % len(keys)):
             return
-        self.records = [r for r in self.records if run_key(r) + (r["die"],) not in keys]
+        self.records = [r for r in self.records if rec_key(r) not in keys]
         if self._save():
             self._refresh()
             self.var_status.set("已刪除 %d 筆" % len(keys))
@@ -590,10 +1211,10 @@ class App(tk.Tk):
         if run is None:
             messagebox.showinfo(APP_TITLE, "請先在左邊的統計表點選要修改的那次量測。")
             return
-        new = simpledialog.askstring(
-            APP_TITLE,
+        new = self.ask_text(
+            "修改 Tool 編號",
             "日期 %s　Wafer %s\n目前的 Tool 編號：%s\n\n請輸入新的 Tool 編號：" % (run[0], run[2], tool_text(run[1])),
-            initialvalue=run[1], parent=self)
+            run[1])
         if new is None:
             return
         new = match_existing(new.strip(), self._tools())
@@ -690,7 +1311,7 @@ class App(tk.Tk):
         if shown is None:
             shown = self._shown()
         self.tree_rec.delete(*self.tree_rec.get_children())
-        self.rec_rows = {}  # 明細表 iid -> (date, tool, wafer, die)
+        self.rec_rows = {}
         rows = sorted(shown, key=lambda r: run_sort_key(run_key(r)) + (r["die"],))
         keyfn = {
             "date": lambda r: r["date"],
@@ -702,9 +1323,9 @@ class App(tk.Tk):
         rows.sort(key=keyfn, reverse=self.sort_desc)  # 穩定排序：同值時維持日期、Tool、Wafer、Die 順序
         for n, r in enumerate(rows):
             iid = self.tree_rec.insert(
-                "", "end", tags=(("odd",) if n % 2 else ()),
+                "", "end", tags=("odd" if n % 2 else "even",),
                 values=(r["date"], tool_text(r["tool"]), r["wafer"], r["die"], r["bin"]))
-            self.rec_rows[iid] = run_key(r) + (r["die"],)
+            self.rec_rows[iid] = rec_key(r)
         for col, text in self.rec_names.items():
             mark = (" ▼" if self.sort_desc else " ▲") if col == self.sort_col else ""
             self.tree_rec.heading(col, text=text + mark)
@@ -780,6 +1401,108 @@ class App(tk.Tk):
         recs = sorted(self._shown(), key=lambda r: run_sort_key(run_key(r)) + (r["die"],))
         self._export("detail", ("日期", "Tool", "Wafer ID", "Die", "Bin"),
                      [(r["date"], tool_text(r["tool"]), r["wafer"], r["die"], r["bin"]) for r in recs])
+
+    # ---- 匯入 ---------------------------------------------------------------
+
+    def _import_csv(self):
+        path = filedialog.askopenfilename(
+            parent=self, title="匯入 CSV（本程式匯出的「明細」或「Bin 統計表」）", initialdir=BASE_DIR,
+            filetypes=[("CSV 檔", "*.csv"), ("所有檔案", "*.*")])
+        if not path:
+            return
+        name = os.path.basename(path)
+        try:
+            incoming, errors, notes = parse_import_rows(read_csv_rows(path))
+        except (OSError, ValueError, csv.Error) as exc:
+            messagebox.showerror(APP_TITLE, "讀不了這個檔案：\n%s\n\n%s" % (name, exc))
+            return
+        if errors:
+            more = "\n...另外還有 %d 個問題" % (len(errors) - 12) if len(errors) > 12 else ""
+            messagebox.showwarning(
+                APP_TITLE,
+                "%s 有問題，沒有任何資料被匯入：\n\n%s%s" % (name, "\n".join(errors[:12]), more))
+            return
+
+        # Tool、Wafer 的大小寫沿用現有記錄的寫法；檔案裡彼此不同寫法的也統一成第一次出現的
+        tools, wafers = self._tools(), self._wafers()
+        for r in incoming:
+            r["tool"] = match_existing(r["tool"], tools) if r["tool"] else ""
+            r["wafer"] = match_existing(r["wafer"], wafers)
+            if r["tool"] and r["tool"] not in tools:
+                tools.append(r["tool"])
+            if r["wafer"] not in wafers:
+                wafers.append(r["wafer"])
+
+        index = {rec_key(r): r for r in self.records}
+        new, same, conflict = [], 0, []
+        for r in incoming:
+            cur = index.get(rec_key(r))
+            if cur is None:
+                new.append(r)
+            elif cur["bin"] == r["bin"]:
+                same += 1
+            else:
+                conflict.append((cur, r))
+
+        runs = {run_key(r) for r in incoming}
+        summary = ("檔案：%s\n共 %d 顆 die、%d 次量測\n\n"
+                   "　新的記錄：%d 顆\n　已經有而且 bin 相同：%d 顆\n　已經有但 bin 不同：%d 顆"
+                   % (name, len(incoming), len(runs), len(new), same, len(conflict)))
+        if notes:
+            summary += "\n\n注意：" + "\n".join(notes)
+
+        overwrite = False
+        if conflict:
+            lines = ["%s / %s / %s / Die %d：現有 Bin %d，檔案 Bin %d"
+                     % (c["date"], tool_text(c["tool"]), c["wafer"], c["die"], c["bin"], r["bin"])
+                     for c, r in conflict[:10]]
+            if len(conflict) > 10:
+                lines.append("...另外還有 %d 顆" % (len(conflict) - 10))
+            ans = messagebox.askyesnocancel(
+                APP_TITLE,
+                "%s\n\nbin 不同的有：\n%s\n\n"
+                "是：用檔案裡的 bin 覆蓋現有記錄\n否：保留現有記錄，只加入新的\n取消：不匯入"
+                % (summary, "\n".join(lines)))
+            if ans is None:
+                return
+            overwrite = ans
+        elif not new:
+            messagebox.showinfo(APP_TITLE, summary + "\n\n檔案裡的資料都已經有了，不需要匯入。")
+            return
+        elif not messagebox.askokcancel(APP_TITLE, summary + "\n\n要匯入嗎？"):
+            return
+        if not new and not (overwrite and conflict):
+            self.var_status.set("沒有匯入任何資料")
+            return
+
+        backup = ""
+        if os.path.exists(DATA_FILE):  # 匯入前自動留一份備份，萬一匯錯可以拿回來
+            backup = os.path.join(BASE_DIR, "bin_records.before_import_%s.json"
+                                  % datetime.now().strftime("%Y%m%d_%H%M%S"))
+            try:
+                shutil.copy2(DATA_FILE, backup)
+            except OSError:
+                backup = ""
+
+        self.records.extend(new)
+        updated = 0
+        if overwrite:
+            for cur, r in conflict:
+                cur["bin"] = r["bin"]
+                updated += 1
+        if not self._save():
+            return
+        for v in (self.var_f_date, self.var_f_tool, self.var_f_wafer):
+            v.set(ALL)
+        self._refresh()
+        msg = "匯入完成：新增 %d 顆" % len(new)
+        if updated:
+            msg += "，覆蓋 bin %d 顆" % updated
+        elif conflict:
+            msg += "，保留現有 %d 顆" % len(conflict)
+        if backup:
+            msg += "。匯入前的備份：%s" % os.path.basename(backup)
+        self.var_status.set(msg)
 
 
 def main():
