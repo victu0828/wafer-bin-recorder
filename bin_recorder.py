@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Wafer Bin 記錄工具 v3
+Wafer Bin 記錄工具 v4
 
 用途：手動記錄每片 wafer 在哪一台 Tool、哪一天量測時，各顆 die 的 bin 等級，
      並自動整理成「每個 bin 有哪些 die」的統計表，方便和機台資料庫比對。
@@ -10,6 +10,10 @@ Wafer Bin 記錄工具 v3
 需求：Python 3.7 以上、內建的 tkinter（不需要另外安裝套件）
 資料：自動存成同一個資料夾下的 bin_records.json（可直接沿用 v1、v2 的資料檔）
 設定：視窗大小、字體、外觀存成同一個資料夾下的 bin_recorder_settings.json
+
+v4 新增：
+  * 匯出 Excel 報表（.xlsx）：欄寬調好、每片 wafer 一組深淺底色交錯、
+    每組最後一行是這片各個 bin 的顆數小計
 
 v3 新增：
   * 匯入 CSV（讀回本程式匯出的「明細」或「Bin 統計表」）
@@ -31,7 +35,7 @@ import tkinter.font as tkfont
 from datetime import date, datetime
 from tkinter import filedialog, messagebox, ttk
 
-APP_VERSION = "v3"
+APP_VERSION = "v4"
 APP_TITLE = "Wafer Bin 記錄工具 " + APP_VERSION
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(BASE_DIR, "bin_records.json")
@@ -324,6 +328,229 @@ def parse_import_rows(rows):
     if not records and not errors:
         errors.append("檔案裡沒有任何資料列。")
     return records, errors, notes
+
+
+# ---- Excel 報表（只用 Python 內建功能寫 .xlsx，不需要安裝套件）------------------
+
+XLSX_FONT = "Microsoft JhengHei"
+# 底色：表頭、淺色組、深色組、淺色組小計、深色組小計
+XLSX_FILLS = ("305496", "F3F7FC", "D3E1F2", "E2ECF8", "B9CDE8")
+# 樣式名稱 -> (字型, 底色, 水平對齊, 是否自動換行)。字型 0 一般、1 粗體、2 粗體白字
+XLSX_STYLES = (
+    ("head", 2, 2, "center", True),
+    ("a_text", 0, 3, "left", False), ("a_center", 0, 3, "center", False),
+    ("a_wrap", 0, 3, "left", True), ("a_sub", 1, 5, "left", True),
+    ("b_text", 0, 4, "left", False), ("b_center", 0, 4, "center", False),
+    ("b_wrap", 0, 4, "left", True), ("b_sub", 1, 6, "left", True),
+)
+XLSX_STYLE_ID = {name: i + 1 for i, (name, _, _, _, _) in enumerate(XLSX_STYLES)}
+XLSX_ROW_PT = 18.0  # 一行字的列高（點）
+
+
+def display_len(text):
+    """字串在表格裡大概佔幾個半形字寬（中文字算 2）。"""
+    return sum(2 if ord(ch) > 0x2E7F else 1 for ch in str(text))
+
+
+def _xml_text(value):
+    s = str(value)
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)  # XML 不允許的控制字元
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _col_name(index):
+    """0 -> A、25 -> Z、26 -> AA。"""
+    name = ""
+    index += 1
+    while index:
+        index, rem = divmod(index - 1, 26)
+        name = chr(65 + rem) + name
+    return name
+
+
+def _wrapped_lines(text, width, bold=False):
+    """文字放進寬度 width 的儲存格、自動換行後大概有幾行（寧可多估，字才不會被切掉）。"""
+    # Excel 的欄寬單位是一個數字的寬度；中文字大約 1.8 個數字寬，空白和逗號比較窄，粗體再寬一點
+    units = sum(1.8 if ord(ch) > 0x2E7F else (0.45 if ch in " ,.:" else 1.0) for ch in str(text))
+    if bold:
+        units *= 1.12
+    usable = max(4.0, width - 1.0)
+    return max(1, int(-(-units // usable)))
+
+
+def subtotal_text(wafer, bin_counts):
+    """小計那一行的文字，例如「W01 小計　Bin 2: 9 顆　Bin 3: 4 顆　合計 13 顆」。"""
+    parts = ["Bin %d: %d 顆" % (b, n) for b, n in sorted(bin_counts.items())]
+    return "%s 小計　%s　合計 %d 顆" % (wafer, "　".join(parts), sum(bin_counts.values()))
+
+
+def build_report_sheets(records):
+    """把記錄整理成兩個工作表的內容。
+
+    每次量測（日期 + Tool + Wafer）一組，一組淺色、下一組深色交錯；
+    每組最後多一行小計，寫這片各個 bin 有幾顆。
+    回傳 [sheet, ...]，sheet = {"name", "widths", "rows", "merges"}；
+    rows 的每一列是 (cells, 列高或 None)，cells 是 [(值, 樣式名稱), ...]。
+    """
+    summary = build_summary(records)
+    runs = []  # [(run, [(bin, dies), ...]), ...]，順序同畫面上的統計表
+    for d, tool, wafer, b, dies in summary:
+        if not runs or runs[-1][0] != (d, tool, wafer):
+            runs.append(((d, tool, wafer), []))
+        runs[-1][1].append((b, dies))
+
+    def new_sheet(name, header, widths):
+        return {"name": name, "widths": list(widths), "merges": [],
+                "rows": [([(h, "head") for h in header], None)]}
+
+    def fit(sheet, col, text, cap=40):
+        sheet["widths"][col] = min(cap, max(sheet["widths"][col], display_len(text) + 3))
+
+    def add_subtotal(sheet, band, wafer, bins):
+        text = subtotal_text(wafer, {b: len(dies) for b, dies in bins})
+        ncols = len(sheet["widths"])
+        row = len(sheet["rows"]) + 1
+        sheet["rows"].append(([(text, band + "_sub")] + [("", band + "_sub")] * (ncols - 1), text))
+        sheet["merges"].append((row, 0, row, ncols - 1))
+
+    detail = new_sheet("明細", ("日期", "Tool", "Wafer ID", "Die", "Bin"), (15, 12, 16, 11, 11))
+    stats = new_sheet("Bin 統計", ("日期", "Tool", "Wafer ID", "Bin", "數量", "Die 編號"), (15, 12, 16, 9, 9, 72))
+    for n, ((d, tool, wafer), bins) in enumerate(runs):
+        band = "ab"[n % 2]
+        tool_s = tool_text(tool)
+        for sheet in (detail, stats):
+            fit(sheet, 1, tool_s)
+            fit(sheet, 2, wafer)
+        for b, dies in bins:  # 明細：同一片裡先依 bin、再依 die 排，同一個 bin 的 die 會排在一起
+            for die in dies:
+                detail["rows"].append(([(d, band + "_center"), (tool_s, band + "_text"), (wafer, band + "_text"),
+                                        (die, band + "_center"), (b, band + "_center")], None))
+            die_text = ", ".join(map(str, dies))
+            lines = _wrapped_lines(die_text, stats["widths"][5])
+            stats["rows"].append(([(d, band + "_center"), (tool_s, band + "_text"), (wafer, band + "_text"),
+                                   (b, band + "_center"), (len(dies), band + "_center"), (die_text, band + "_wrap")],
+                                  XLSX_ROW_PT * lines if lines > 1 else None))
+        add_subtotal(detail, band, wafer, bins)
+        add_subtotal(stats, band, wafer, bins)
+
+    for sheet in (detail, stats):  # 小計列是合併儲存格，依合併後的總寬度算要幾行高
+        total_width = sum(sheet["widths"])
+        rows = []
+        for cells, height in sheet["rows"]:
+            if isinstance(height, str):
+                lines = _wrapped_lines(height, total_width, bold=True)
+                height = XLSX_ROW_PT * lines if lines > 1 else None
+            rows.append((cells, height))
+        sheet["rows"] = rows
+    return [detail, stats]
+
+
+def _xlsx_styles_xml():
+    fonts = "".join(
+        '<font>%s<sz val="11"/>%s<name val="%s"/><family val="2"/></font>' % (bold, color, XLSX_FONT)
+        for bold, color in (("", ""), ("<b/>", ""), ("<b/>", '<color rgb="FFFFFFFF"/>')))
+    fills = ('<fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+             + "".join('<fill><patternFill patternType="solid"><fgColor rgb="FF%s"/><bgColor indexed="64"/>'
+                       '</patternFill></fill>' % rgb for rgb in XLSX_FILLS))
+    side = "".join('<%s style="thin"><color rgb="FF8E9AAB"/></%s>' % (s, s) for s in ("left", "right", "top", "bottom"))
+    borders = ('<border><left/><right/><top/><bottom/><diagonal/></border>'
+               '<border>%s<diagonal/></border>' % side)
+    xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>']
+    for _, font, fill, align, wrap in XLSX_STYLES:
+        xfs.append('<xf numFmtId="0" fontId="%d" fillId="%d" borderId="1" xfId="0" applyFont="1" applyFill="1" '
+                   'applyBorder="1" applyAlignment="1"><alignment horizontal="%s" vertical="center"%s/></xf>'
+                   % (font, fill, align, ' wrapText="1"' if wrap else ""))
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<fonts count="3">%s</fonts><fills count="%d">%s</fills><borders count="2">%s</borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="%d">%s</cellXfs>'
+            '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+            '</styleSheet>' % (fonts, len(XLSX_FILLS) + 2, fills, borders, len(xfs), "".join(xfs)))
+
+
+def _xlsx_sheet_xml(sheet):
+    ncols = len(sheet["widths"])
+    out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+           '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+           '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>'
+           '<dimension ref="A1:%s%d"/>' % (_col_name(ncols - 1), len(sheet["rows"])),
+           # 第一列（欄位名稱）凍結，往下捲的時候還看得到
+           '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" '
+           'state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>'
+           '<sheetFormatPr defaultRowHeight="%g" customHeight="1"/>' % XLSX_ROW_PT,
+           "<cols>"]
+    for i, width in enumerate(sheet["widths"]):
+        out.append('<col min="%d" max="%d" width="%g" customWidth="1"/>' % (i + 1, i + 1, width))
+    out.append("</cols><sheetData>")
+    for r, (cells, height) in enumerate(sheet["rows"], start=1):
+        ht = ' ht="%g" customHeight="1"' % (height if height else (XLSX_ROW_PT + 4 if r == 1 else XLSX_ROW_PT))
+        out.append('<row r="%d"%s>' % (r, ht))
+        for c, (value, style) in enumerate(cells):
+            ref = "%s%d" % (_col_name(c), r)
+            sid = XLSX_STYLE_ID[style]
+            if isinstance(value, int) and not isinstance(value, bool):
+                out.append('<c r="%s" s="%d"><v>%d</v></c>' % (ref, sid, value))
+            elif value == "":
+                out.append('<c r="%s" s="%d"/>' % (ref, sid))
+            else:
+                out.append('<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>'
+                           % (ref, sid, _xml_text(value)))
+        out.append("</row>")
+    out.append("</sheetData>")
+    if sheet["merges"]:
+        out.append('<mergeCells count="%d">' % len(sheet["merges"]))
+        for r1, c1, r2, c2 in sheet["merges"]:
+            out.append('<mergeCell ref="%s%d:%s%d"/>' % (_col_name(c1), r1, _col_name(c2), r2))
+        out.append("</mergeCells>")
+    out.append('<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/>'
+               # 列印時自動縮到一頁寬
+               '<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>'
+               '</worksheet>')
+    return "".join(out)
+
+
+def write_xlsx(path, sheets):
+    """把 build_report_sheets 的結果寫成 Excel 檔。"""
+    import zipfile
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pkg = "http://schemas.openxmlformats.org/package/2006/relationships"
+    ctype = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    n = len(sheets)
+    files = {
+        "[Content_Types].xml": head + (
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="%ssheet.main+xml"/>'
+            '<Override PartName="/xl/styles.xml" ContentType="%sstyles+xml"/>%s</Types>'
+            % (ctype, ctype, "".join(
+                '<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="%sworksheet+xml"/>' % (i + 1, ctype)
+                for i in range(n)))),
+        "_rels/.rels": head + (
+            '<Relationships xmlns="%s"><Relationship Id="rId1" Type="%s/officeDocument" '
+            'Target="xl/workbook.xml"/></Relationships>' % (pkg, rel)),
+        "xl/workbook.xml": head + (
+            '<workbook xmlns="%s" xmlns:r="%s"><bookViews><workbookView activeTab="0"/></bookViews><sheets>%s</sheets>'
+            '</workbook>' % (main, rel, "".join(
+                '<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (_xml_text(s["name"]), i + 1, i + 1)
+                for i, s in enumerate(sheets)))),
+        "xl/_rels/workbook.xml.rels": head + (
+            '<Relationships xmlns="%s">%s<Relationship Id="rId%d" Type="%s/styles" Target="styles.xml"/>'
+            '</Relationships>' % (pkg, "".join(
+                '<Relationship Id="rId%d" Type="%s/worksheet" Target="worksheets/sheet%d.xml"/>' % (i + 1, rel, i + 1)
+                for i in range(n)), n + 1, rel)),
+        "xl/styles.xml": _xlsx_styles_xml(),
+    }
+    for i, sheet in enumerate(sheets):
+        files["xl/worksheets/sheet%d.xml" % (i + 1)] = _xlsx_sheet_xml(sheet)
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, content in files.items():
+            z.writestr(name, content.encode("utf-8"))
+    os.replace(tmp, path)
 
 
 # ----------------------------------------------------------------------------
@@ -787,11 +1014,14 @@ class App(tk.Tk):
         right.grid(row=0, column=9, sticky="e")
         ttk.Button(right, text="匯入 CSV", command=self._import_csv).pack(side="left", padx=2)
 
-        mb = ttk.Menubutton(right, text="匯出 CSV", width=9)
+        mb = ttk.Menubutton(right, text="匯出", width=5)
         menu = tk.Menu(mb, tearoff=False)
-        menu.add_command(label="Bin 數量表（日期、Tool、Wafer ID、Bin、數量）", command=self._export_counts)
-        menu.add_command(label="Bin 統計表（多一欄 Die 編號清單，可以再匯入）", command=self._export_summary)
-        menu.add_command(label="明細（每顆 die 一列，可以再匯入）", command=self._export_detail)
+        menu.add_command(label="Excel 報表（底色分組、欄寬調好、每片 wafer 有各 Bin 小計）",
+                         command=self._export_xlsx)
+        menu.add_separator()
+        menu.add_command(label="CSV：Bin 數量表（日期、Tool、Wafer ID、Bin、數量）", command=self._export_counts)
+        menu.add_command(label="CSV：Bin 統計表（多一欄 Die 編號清單，可以再匯入）", command=self._export_summary)
+        menu.add_command(label="CSV：明細（每顆 die 一列，可以再匯入）", command=self._export_detail)
         mb["menu"] = menu
         mb.pack(side="left", padx=2)
         self.menus.append(menu)
@@ -1401,6 +1631,26 @@ class App(tk.Tk):
         recs = sorted(self._shown(), key=lambda r: run_sort_key(run_key(r)) + (r["die"],))
         self._export("detail", ("日期", "Tool", "Wafer ID", "Die", "Bin"),
                      [(r["date"], tool_text(r["tool"]), r["wafer"], r["die"], r["bin"]) for r in recs])
+
+    def _export_xlsx(self):
+        """Excel 報表：打開就是排好的，不用自己拉欄寬。匯出的是目前篩選後顯示的資料。"""
+        shown = self._shown()
+        if not shown:
+            messagebox.showinfo(APP_TITLE, "目前沒有資料可以匯出。")
+            return
+        name = "bin_report_%s.xlsx" % datetime.now().strftime("%Y%m%d_%H%M")
+        path = filedialog.asksaveasfilename(
+            parent=self, title="匯出 Excel 報表", initialdir=BASE_DIR, initialfile=name,
+            defaultextension=".xlsx", filetypes=[("Excel 活頁簿", "*.xlsx")])
+        if not path:
+            return
+        try:
+            write_xlsx(path, build_report_sheets(shown))
+        except OSError as exc:
+            messagebox.showerror(APP_TITLE, "匯出失敗：%s\n（檔案如果正在 Excel 開著，請先關掉）" % exc)
+            return
+        runs = {run_key(r) for r in shown}
+        self.var_status.set("已匯出 %d 次量測、%d 顆 die 到 %s" % (len(runs), len(shown), path))
 
     # ---- 匯入 ---------------------------------------------------------------
 
