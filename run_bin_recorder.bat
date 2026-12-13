@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================
-rem  Wafer Bin Recorder v4 - launcher
+rem  Wafer Bin Recorder v4.1 - launcher
 rem
 rem  Double-click this file to start the program.
 rem  It looks for a Python that has tkinter, in this order:

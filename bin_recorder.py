@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Wafer Bin 記錄工具 v4
+Wafer Bin 記錄工具 v4.1
 
 用途：手動記錄每片 wafer 在哪一台 Tool、哪一天量測時，各顆 die 的 bin 等級，
      並自動整理成「每個 bin 有哪些 die」的統計表，方便和機台資料庫比對。
@@ -10,6 +10,9 @@ Wafer Bin 記錄工具 v4
 需求：Python 3.7 以上、內建的 tkinter（不需要另外安裝套件）
 資料：自動存成同一個資料夾下的 bin_records.json（可直接沿用 v1、v2 的資料檔）
 設定：視窗大小、字體、外觀存成同一個資料夾下的 bin_recorder_settings.json
+
+v4.1 新增：
+  * 「匯出」選單依用途分成兩區並加上說明，另有「匯出說明」視窗
 
 v4 新增：
   * 匯出 Excel 報表（.xlsx）：欄寬調好、每片 wafer 一組深淺底色交錯、
@@ -35,7 +38,7 @@ import tkinter.font as tkfont
 from datetime import date, datetime
 from tkinter import filedialog, messagebox, ttk
 
-APP_VERSION = "v4"
+APP_VERSION = "v4.1"
 APP_TITLE = "Wafer Bin 記錄工具 " + APP_VERSION
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(BASE_DIR, "bin_records.json")
@@ -557,6 +560,74 @@ def write_xlsx(path, sheets):
 # 視窗
 # ----------------------------------------------------------------------------
 
+# 匯出格式的說明：(名稱, 做什麼用, 內容, 能不能再匯入)
+EXPORT_HELP = (
+    ("Excel 報表 (.xlsx)", "印出來核對、給人看",
+     "欄寬已調好、每片 wafer 一組深淺底色交錯、每組最後一行是各 Bin 顆數小計。\n"
+     "有「明細」和「Bin 統計」兩個工作表。", "不能"),
+    ("CSV 明細", "搬到別台電腦、合併記錄、備份、用 Excel 改完再讀回來",
+     "每顆 die 一列：日期、Tool、Wafer ID、Die、Bin。", "可以"),
+    ("CSV Bin 統計表", "同上，想要每個 Bin 一列時用",
+     "每個 Bin 一列：日期、Tool、Wafer ID、Bin、數量、Die 編號清單。", "可以"),
+    ("CSV Bin 數量表", "只要各 Bin 的顆數，貼到別的報告或表格",
+     "每個 Bin 一列：日期、Tool、Wafer ID、Bin、數量。沒有 die 編號。", "不能"),
+)
+EXPORT_HELP_NOTES = (
+    "簡單記：要給人看、要列印，選 Excel；要給程式讀、要搬資料，選 CSV。",
+    "匯出的都是目前篩選後畫面上顯示的資料；要匯出全部，請先按「清除篩選」。",
+    "記錄本身會自動存在程式資料夾的 bin_records.json，平常不用為了存檔而匯出。",
+    "CSV 沒有欄寬和底色，用 Excel 開會擠在一起是正常的；它是給「匯入 CSV」讀的。",
+)
+
+
+class HelpDialog(tk.Toplevel):
+    """「匯出說明」視窗：一張對照表，外觀跟著主視窗。"""
+
+    def __init__(self, app, wait=True):
+        super().__init__(app)
+        self.title("匯出說明")
+        self.configure(bg=app.colors["bg"])
+        self.transient(app)
+        unit = app.bold_font.measure("中")  # 用字寬當單位，字體變大時表格跟著變寬
+
+        frm = ttk.Frame(self, padding=16)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="匯出要選哪一種？", font=app.bold_font).grid(row=0, column=0, columnspan=4, sticky="w")
+
+        widths = (11, 15, 26, 6)  # 各欄大約幾個中文字寬
+        for col, text in enumerate(("格式", "什麼時候用", "內容", "能再匯入")):
+            ttk.Label(frm, text=text, style="HelpHead.TLabel", anchor="w", padding=(8, 5)) \
+                .grid(row=1, column=col, sticky="nsew", padx=(0, 1), pady=(10, 1))
+        for r, cells in enumerate(EXPORT_HELP, start=2):
+            for col, text in enumerate(cells):
+                style = "HelpCellBold.TLabel" if col in (0, 3) else "HelpCell.TLabel"
+                ttk.Label(frm, text=text, style=style, anchor="nw", justify="left", padding=(8, 6),
+                          wraplength=unit * widths[col]) \
+                    .grid(row=r, column=col, sticky="nsew", padx=(0, 1), pady=(0, 1))
+        for col, w in enumerate(widths):
+            frm.columnconfigure(col, minsize=unit * w + 16)
+
+        notes = "\n".join("・" + n for n in EXPORT_HELP_NOTES)
+        ttk.Label(frm, text=notes, justify="left", wraplength=unit * (sum(widths) + 4)) \
+            .grid(row=len(EXPORT_HELP) + 2, column=0, columnspan=4, sticky="w", pady=(12, 0))
+        ttk.Button(frm, text="關閉 (Esc)", command=self.destroy) \
+            .grid(row=len(EXPORT_HELP) + 3, column=0, columnspan=4, sticky="e", pady=(12, 0))
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Return>", lambda e: self.destroy())
+        self.resizable(False, False)
+
+        self.update_idletasks()
+        x = app.winfo_rootx() + max(0, (app.winfo_width() - self.winfo_reqwidth()) // 2)
+        y = app.winfo_rooty() + max(0, (app.winfo_height() - self.winfo_reqheight()) // 3)
+        self.geometry("+%d+%d" % (max(0, x), max(0, y)))
+        self.wait_visibility()
+        app.apply_titlebar(self)
+        self.focus_set()
+        if wait:
+            self.grab_set()
+            self.wait_window()
+
+
 class TextDialog(tk.Toplevel):
     """跟著主視窗外觀的輸入對話框（單行或多行）。結果放在 self.result，取消時是 None。"""
 
@@ -856,6 +927,9 @@ class App(tk.Tk):
         st.configure("TLabelframe.Label", background=c["bg"], foreground=c["fg"])
         st.configure("Muted.TLabel", foreground=c["muted"])
         st.configure("Status.TLabel", background=c["status"], foreground=c["fg"])
+        st.configure("HelpHead.TLabel", background=c["head"], foreground=c["fg"], font=self.bold_font)
+        st.configure("HelpCell.TLabel", background=c["field"], foreground=c["fg"])
+        st.configure("HelpCellBold.TLabel", background=c["field"], foreground=c["fg"], font=self.bold_font)
         for name in ("TButton", "TMenubutton"):
             st.configure(name, background=c["btn"], foreground=c["fg"], bordercolor=c["border"],
                          lightcolor=c["btn"], darkcolor=c["btn"], arrowcolor=c["fg"], padding=(8, 3))
@@ -1016,12 +1090,19 @@ class App(tk.Tk):
 
         mb = ttk.Menubutton(right, text="匯出", width=5)
         menu = tk.Menu(mb, tearoff=False)
-        menu.add_command(label="Excel 報表（底色分組、欄寬調好、每片 wafer 有各 Bin 小計）",
+        # 依用途分兩區；灰色的那一行是說明，不能點
+        menu.add_command(label="要印出來核對、給人看　→　用 Excel", state="disabled")
+        menu.add_command(label="　　Excel 報表 (.xlsx)　欄寬調好、每片 wafer 底色分組、附各 Bin 小計",
                          command=self._export_xlsx)
         menu.add_separator()
-        menu.add_command(label="CSV：Bin 數量表（日期、Tool、Wafer ID、Bin、數量）", command=self._export_counts)
-        menu.add_command(label="CSV：Bin 統計表（多一欄 Die 編號清單，可以再匯入）", command=self._export_summary)
-        menu.add_command(label="CSV：明細（每顆 die 一列，可以再匯入）", command=self._export_detail)
+        menu.add_command(label="要搬到別台電腦、備份、之後再匯入　→　用 CSV", state="disabled")
+        menu.add_command(label="　　CSV 明細　每顆 die 一列（可以再匯入）", command=self._export_detail)
+        menu.add_command(label="　　CSV Bin 統計表　每個 Bin 一列，附 Die 編號清單（可以再匯入）",
+                         command=self._export_summary)
+        menu.add_command(label="　　CSV Bin 數量表　只有各 Bin 顆數，沒有 die 編號（不能匯入）",
+                         command=self._export_counts)
+        menu.add_separator()
+        menu.add_command(label="匯出說明：哪一種做什麼用...", command=self.show_export_help)
         mb["menu"] = menu
         mb.pack(side="left", padx=2)
         self.menus.append(menu)
@@ -1124,6 +1205,9 @@ class App(tk.Tk):
 
     def ask_text(self, title, prompt, initial="", multiline=False):
         return TextDialog(self, title, prompt, initial, multiline).result
+
+    def show_export_help(self, wait=True):
+        return HelpDialog(self, wait)
 
     # ---- 資料存取 -----------------------------------------------------------
 
@@ -1598,7 +1682,7 @@ class App(tk.Tk):
             parent=self, title="匯出 CSV", initialdir=BASE_DIR, initialfile=name,
             defaultextension=".csv", filetypes=[("CSV 檔", "*.csv")])
 
-    def _write_csv(self, path, header, rows):
+    def _write_csv(self, path, header, rows, note=""):
         try:
             with open(path, "w", encoding="utf-8-sig", newline="") as f:  # utf-8-sig 讓 Excel 直接開不會亂碼
                 w = csv.writer(f)
@@ -1607,7 +1691,7 @@ class App(tk.Tk):
         except OSError as exc:
             messagebox.showerror(APP_TITLE, "匯出失敗：%s\n（檔案如果正在 Excel 開著，請先關掉）" % exc)
             return
-        self.var_status.set("已匯出 %d 列到 %s" % (len(rows), path))
+        self.var_status.set("已匯出 CSV%s：%d 列，檔案 %s" % (note, len(rows), path))
 
     def _export(self, kind, header, rows):
         if not rows:
@@ -1615,7 +1699,8 @@ class App(tk.Tk):
             return
         path = self._ask_csv_path(kind)
         if path:
-            self._write_csv(path, header, rows)
+            note = "（只有顆數，不能再匯入）" if kind == "count" else "（可以用「匯入 CSV」讀回來）"
+            self._write_csv(path, header, rows, note)
 
     def _export_counts(self):
         """Bin 數量表：每次量測的每個 bin 一列。匯出的是目前篩選後顯示的資料。"""
@@ -1650,7 +1735,8 @@ class App(tk.Tk):
             messagebox.showerror(APP_TITLE, "匯出失敗：%s\n（檔案如果正在 Excel 開著，請先關掉）" % exc)
             return
         runs = {run_key(r) for r in shown}
-        self.var_status.set("已匯出 %d 次量測、%d 顆 die 到 %s" % (len(runs), len(shown), path))
+        self.var_status.set("已匯出 Excel 報表（給人看、列印用）：%d 次量測、%d 顆 die，檔案 %s"
+                            % (len(runs), len(shown), path))
 
     # ---- 匯入 ---------------------------------------------------------------
 
