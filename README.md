@@ -1,77 +1,72 @@
-# Wafer Bin 記錄工具
+# Wafer Bin Recorder
 
-手動記錄每片 wafer 各顆 die 的 bin 等級，整理成「每個 bin 有哪些 die」的統計表，
-並可對比同一片 wafer 兩次量測（例如重測前後）的 bin 變化。
+A small desktop tool for recording the bin of each die on a wafer by hand. It turns the records into a table of which dies fell into each bin, and compares two measurements of the same wafer (for example before and after a retest) to show how the bins changed.
 
-- 只需要 Python 3.7 以上和內建的 tkinter，不用安裝任何套件
-- 目前版本和每一版改了什麼：見 [CHANGELOG.md](CHANGELOG.md)
-- 完整使用說明：見 [README.txt](README.txt)
+- Needs only Python 3.7 or later with the built-in tkinter; no packages to install
+- The current version and what changed in each release: see [CHANGELOG.md](CHANGELOG.md)
+- The full user guide: see [README.txt](README.txt) (in Traditional Chinese, like the interface)
 
-## 執行
+## Running
 
-Windows 上雙擊 `run_bin_recorder.bat`，它會自動找可以用的 Python
-（先找程式資料夾裡的免安裝 Python，再找電腦上安裝的）。
-也可以直接執行：
+On Windows, double-click `run_bin_recorder.bat`. It finds a usable Python by itself, looking first for a portable Python in the program folder and then for one installed on the PC. You can also run it directly:
 
 ```
 python bin_recorder.py
 ```
 
-## 檔案
+## Files
 
-| 檔案 | 用途 |
+| File | Purpose |
 | --- | --- |
-| `bin_recorder.py` | 程式本體 |
-| `run_bin_recorder.bat` | Windows 啟動檔 |
-| `README.txt` | 使用說明（中文） |
-| `CHANGELOG.md` | 每一版的更新記錄 |
-| `release.py` | 發布新版本用的小工具（改版本號、寫更新記錄、commit、打 tag） |
-| `LICENSE` | 授權條款（MIT） |
+| `bin_recorder.py` | The program |
+| `run_bin_recorder.bat` | Windows launcher |
+| `README.txt` | User guide (Traditional Chinese) |
+| `CHANGELOG.md` | Changes in each version |
+| `release.py` | Release helper: updates the version number, writes the changelog, commits and tags |
+| `LICENSE` | License (MIT) |
 
-記錄資料 `bin_records.json`、個人設定、匯出的 CSV / Excel、免安裝 Python 資料夾
-都列在 `.gitignore` 裡，不會進版本控制。
+The record file `bin_records.json`, personal settings, exported CSV and Excel files and any portable Python folder are listed in `.gitignore` and never go into version control.
 
-## 版本號
+## Version numbers
 
-版本號寫成 `v主版.次版`，例如 `v5`、`v5.1`、`v6`：
+Versions are written `vMAJOR.MINOR`, for example `v5`, `v5.1`, `v6`:
 
-- 修正問題或小調整：次版加一（`v5` → `v5.1` → `v5.2`）
-- 新增功能或資料格式有變：主版加一（`v5.x` → `v6`）
+- Fixes and small adjustments: increase the minor number (`v5` → `v5.1` → `v5.2`)
+- New features or a change in the data format: increase the major number (`v5.x` → `v6`)
 
-每個版本在 git 裡有一個同名的 tag，程式視窗標題也會顯示同一個版本號
-（`bin_recorder.py` 裡的 `APP_VERSION`）。
+Each version has a git tag of the same name, and the program's window title shows the same version number (`APP_VERSION` in `bin_recorder.py`).
 
-## 發布新版本
+## Releasing a new version
 
-改好程式並測試過之後，在這個資料夾執行：
+After changing and testing the program, run this in the repository folder:
 
 ```
-python release.py v5.1 "修正匯入 CSV 時的錯誤" "對比頁加上排序"
+python release.py v5.1 "Fix an error when importing CSV" "Add sorting to the comparison tab"
 git push origin main --tags
 ```
 
-`release.py` 會做這些事：
+`release.py` does the following:
 
-1. 把 `bin_recorder.py`、`README.txt`、`run_bin_recorder.bat` 裡的版本號改成新的
-2. 在 `CHANGELOG.md` 最上面加一段新版本的更新記錄（後面每一段引號文字是一條）
-3. 把所有變更 commit，commit 訊息是「版本號：第一條說明」
-4. 建立同名的 tag
+1. Updates the version number in `bin_recorder.py`, `README.txt` and `run_bin_recorder.bat`
+2. Adds a section for the new version at the top of `CHANGELOG.md` (each quoted argument becomes one item)
+3. Commits all changes with the message "version: first item"
+4. Creates a tag of the same name
 
-想先看它會做什麼、不要真的動手，加上 `--dry-run`。
+Add `--dry-run` to see what it would do without changing anything.
 
-## 回頭看舊版本
+## Looking at older versions
 
 ```
-git tag                      列出所有版本
-git checkout v4.1            切到 v4.1 的檔案
-git checkout main            回到最新版
-git diff v4.1 v5 --stat      看兩版之間改了哪些檔案
+git tag                      list all versions
+git checkout v4.1            switch to the files of v4.1
+git checkout main            return to the latest version
+git diff v4.1 v5 --stat      see which files changed between two versions
 ```
 
-## 授權
+## License
 
-本專案採用 [MIT License](LICENSE)。
+This project is licensed under the [MIT License](LICENSE).
 
 ---
 
-本工具在 AI 輔助下開發（Developed with AI assistance）。
+Developed with AI assistance.
