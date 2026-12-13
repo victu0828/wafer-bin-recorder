@@ -1,0 +1,23 @@
+# 記錄資料和個人設定：每台電腦自己的資料，不放進 git
+bin_records.json
+bin_records.json.tmp
+bin_records.json.bad_*
+bin_records.before_import_*.json
+bin_recorder_settings.json
+bin_recorder_error.log
+
+# 程式匯出的檔案
+bin_*.csv
+bin_report_*.xlsx
+bin_compare_*.xlsx
+
+# 放在程式資料夾裡的免安裝 Python
+/python/
+/WPy*/
+
+# Python 和系統產生的雜檔
+__pycache__/
+*.pyc
+~$*
+Thumbs.db
+.DS_Store

@@ -1,0 +1,5 @@
+# 換行符號：.bat 和給記事本看的 README.txt 在 Windows 上一定要是 CRLF
+*.py   text eol=lf
+*.md   text eol=lf
+*.bat  text eol=crlf
+*.txt  text eol=crlf
