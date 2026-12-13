@@ -1,5 +1,7 @@
 # Wafer Bin Recorder
 
+**English** | [繁體中文](README.zh-TW.md)
+
 A small desktop tool for recording the bin of each die on a wafer by hand. It turns the records into a table of which dies fell into each bin, and compares two measurements of the same wafer (for example before and after a retest) to show how the bins changed.
 
 - Needs only Python 3.7 or later with the built-in tkinter; no packages to install
