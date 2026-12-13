@@ -26,6 +26,7 @@ python bin_recorder.py
 | `README.txt` | 使用說明（中文） |
 | `CHANGELOG.md` | 每一版的更新記錄 |
 | `release.py` | 發布新版本用的小工具（改版本號、寫更新記錄、commit、打 tag） |
+| `LICENSE` | 授權條款（MIT） |
 
 記錄資料 `bin_records.json`、個人設定、匯出的 CSV / Excel、免安裝 Python 資料夾
 都列在 `.gitignore` 裡，不會進版本控制。
@@ -66,3 +67,7 @@ git checkout v4.1            切到 v4.1 的檔案
 git checkout main            回到最新版
 git diff v4.1 v5 --stat      看兩版之間改了哪些檔案
 ```
+
+## 授權
+
+本專案採用 [MIT License](LICENSE)。
