@@ -6,7 +6,8 @@ A small desktop tool for recording the bin of each die on a wafer by hand. It tu
 
 - Needs only Python 3.7 or later with the built-in tkinter; no packages to install
 - The current version and what changed in each release: see [CHANGELOG.md](CHANGELOG.md)
-- The full user guide: see [README.txt](README.txt) (in Traditional Chinese, like the interface)
+- The full user guide: see [README.txt](README.txt) (in Traditional Chinese, like the interface); the program also has a built-in "使用說明" (user guide) tab that shows the version number
+- Can be packaged into a single `.exe` that runs without Python: see [Packaging into an .exe](#packaging-into-an-exe)
 
 ## Running
 
@@ -22,12 +23,28 @@ python bin_recorder.py
 | --- | --- |
 | `bin_recorder.py` | The program |
 | `run_bin_recorder.bat` | Windows launcher |
+| `build_exe.bat` | Packages the program into a single `.exe` (double-click) |
+| `build_exe.py` | The packaging steps, called by `build_exe.bat` |
 | `README.txt` | User guide (Traditional Chinese) |
 | `CHANGELOG.md` | Changes in each version |
 | `release.py` | Release helper: updates the version number, writes the changelog, commits and tags |
 | `LICENSE` | License (MIT) |
 
-The record file `bin_records.json`, personal settings, exported CSV and Excel files and any portable Python folder are listed in `.gitignore` and never go into version control.
+The record file `bin_records.json`, personal settings, exported CSV and Excel files, any portable Python folder and the packaging output (`build/`, `dist/`) are listed in `.gitignore` and never go into version control.
+
+## Packaging into an .exe
+
+On a Windows PC with a full Python (including tkinter and pip), double-click `build_exe.bat`, or run:
+
+```
+python build_exe.py
+```
+
+The first run offers to install [PyInstaller](https://pyinstaller.org/), which needs internet access. The result is `dist\WaferBinRecorder-<version>.exe`, a single file that runs on a PC without Python.
+
+- The `.exe` keeps `bin_records.json` and its settings in the folder it is run from, so put it in a folder of its own.
+- Rebuild after every new version; the `.exe` does not update itself.
+- Some antivirus tools warn about freshly built, unsigned executables.
 
 ## Version numbers
 

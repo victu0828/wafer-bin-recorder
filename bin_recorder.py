@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Wafer Bin 記錄工具 v5
+Wafer Bin 記錄工具 v6
 
 用途：手動記錄每片 wafer 在哪一台 Tool、哪一天量測時，各顆 die 的 bin 等級，
      並自動整理成「每個 bin 有哪些 die」的統計表，方便和機台資料庫比對。
@@ -10,6 +10,11 @@ Wafer Bin 記錄工具 v5
 需求：Python 3.7 以上、內建的 tkinter（不需要另外安裝套件）
 資料：自動存成同一個資料夾下的 bin_records.json（可直接沿用 v1、v2 的資料檔）
 設定：視窗大小、字體、外觀存成同一個資料夾下的 bin_recorder_settings.json
+
+v6 新增：
+  * 「使用說明」分頁：顯示版本號、資料檔位置和操作說明
+  * 可以用 build_exe.bat 打包成單一 .exe（不需要安裝 Python）；
+    打包後記錄資料和設定存在 .exe 所在的資料夾
 
 v5 新增：
   * Run 編號：同一片 wafer 重測時用 Run 1、Run 2... 區分（日期 + Tool + Wafer + Run 算一次量測）
@@ -32,6 +37,7 @@ v3 新增：
 import csv
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -42,9 +48,12 @@ import tkinter.font as tkfont
 from datetime import date, datetime
 from tkinter import filedialog, messagebox, ttk
 
-APP_VERSION = "v5"
+APP_VERSION = "v6"
 APP_TITLE = "Wafer Bin 記錄工具 " + APP_VERSION
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 打包成 .exe（PyInstaller）之後，程式本身會被解到暫存資料夾，
+# 所以記錄資料和設定要改存在 .exe 所在的資料夾，才不會每次執行都不見
+FROZEN = bool(getattr(sys, "frozen", False))
+BASE_DIR = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
 DATA_FILE = os.path.join(BASE_DIR, "bin_records.json")
 SETTINGS_FILE = os.path.join(BASE_DIR, "bin_recorder_settings.json")
 ERROR_LOG = os.path.join(BASE_DIR, "bin_recorder_error.log")
@@ -66,6 +75,7 @@ THEMES = {
         "sel": "#2f6fb5", "sel_fg": "#ffffff", "head": "#e1e5ea", "run": "#dbe4ee",
         "odd": "#f5f7fa", "status": "#e6e9ed",
         "cmp_changed": "#ffe699", "cmp_missing": "#f8cbad", "cmp_skipped": "#e4e6ea",
+        "accent": "#1f5a9e",
     },
     "dark": {
         "bg": "#1e2126", "field": "#282c33", "fg": "#e6e8eb", "muted": "#9aa3ad",
@@ -73,8 +83,200 @@ THEMES = {
         "sel": "#3d74b8", "sel_fg": "#ffffff", "head": "#30353e", "run": "#363e4b",
         "odd": "#2d3139", "status": "#272b32",
         "cmp_changed": "#6a5718", "cmp_missing": "#743d2b", "cmp_skipped": "#3a3e46",
+        "accent": "#8ab8ee",
     },
 }
+
+
+# ----------------------------------------------------------------------------
+# 使用說明（顯示在「使用說明」分頁）
+#
+# 格式很簡單，只有四種行：
+#   # 大標題      ## 小標題      - 條列      其他都是一般文字（「1. 」開頭的是步驟）
+# 空行用來分段。改這裡的文字，分頁的內容就會跟著變。
+# ----------------------------------------------------------------------------
+
+# HELP_TEXT_BEGIN
+HELP_TEXT = r"""
+# 這個工具做什麼
+在機台旁手動記錄每片 wafer 各顆 die 的 Bin。
+程式會自動整理成每個 Bin 有哪些 die，方便和機台資料核對。
+同一片 wafer 重測後，可以對比每顆 die 前後的 Bin 變化。
+程式有三個分頁：「記錄」、「對比」、「使用說明」。
+
+# 快速開始：記一片 wafer
+1. 在「記錄」分頁填「日期」。預設是今天，格式像 2026-12-10。
+2. 填「Tool 編號」和「Wafer ID」。兩個都必填，用過的可以從下拉選單選。
+3. 填「Run」。第一次量測填 1，預設就是 1。
+4. 填「Bin」，例如 2。
+5. 在「Die 編號」輸入這個 Bin 的所有 die，例如 3, 5, 7-9, 12。
+6. 按 Enter 或「新增 (Enter)」。
+7. 記下一個 Bin：改「Bin」，輸入 die，再按 Enter。其他欄位會保留。
+- Die 編號用逗號或空白分隔，連續編號寫成 7-9。
+- 有看不懂的內容時，整批都不會寫入，修正後再新增。
+- Tool 編號和 Wafer ID 大小寫不同視為同一個，例如 w01 和 W01。
+
+# 一次量測是什麼
+日期 + Tool + Wafer + Run 都相同，就是同一次量測。
+換一天、換一台 Tool、或換一個 Run，都會分開記錄，不會互相覆蓋。
+同一次量測裡，同一顆 die 只會有一個 Bin。
+同一顆 die 重複輸入不同的 Bin 時，程式會先問：
+- 是：改成新的 Bin
+- 否：這幾顆維持原樣，其他照常新增
+- 取消：全部都不要新增
+重複輸入相同的 Bin 會自動略過。
+
+# Run 和重測
+Run 用來區分同一片 wafer 的第幾次量測。
+- 第一次量測填 1，重測填 2，再測填 3。
+- 重測的結果要用新的 Run 記，不要直接改 Run 1 的 Bin。
+- 兩次的結果都留著，才能在「對比」分頁比較。
+- 重測時可以只記有重測的那幾顆 die。
+
+# 看結果
+左邊「Bin 統計」：每次量測一組，底下每個 Bin 一列，有數量和 Die 編號。
+- 點一個 Bin，下方會列出完整的 die 清單。
+- 按「複製 Die 清單」，可以把這個 Bin 的 die 編號貼到別的地方。
+右邊「明細」：每顆 die 一列。點欄位名稱排序，再點一次反過來排。
+篩選：用上方的日期、「Tool」、「Wafer」下拉選單，左右兩邊會一起篩。
+- 按「清除篩選」回到顯示全部。
+視窗最下面會顯示共有幾次量測、幾筆記錄、目前顯示幾筆。
+
+# 修改和刪除
+## 改某幾顆 die 的 Bin
+1. 在右邊「明細」選取 die。按住 Ctrl 或 Shift 可以多選。
+2. 按「改選取的 Bin」，或直接雙擊那一列。
+3. 輸入新的 Bin，按確定。
+## 編輯某個 Bin 的 die 清單
+1. 在左邊「Bin 統計」點一個 Bin，按「編輯 Die 清單」，或直接雙擊。
+2. 在跳出的視窗增加或刪掉 die 編號，按確定。
+- 刪掉的 die：記錄會被刪除，程式會先問。
+- 新加的 die 已經在同一次量測的別的 Bin：程式會問要不要搬過來。
+## 改 Tool 編號或 Run
+在「Bin 統計」點那次量測，按「修改 Tool 編號」或「修改 Run」。
+改完如果和另一次量測重複，程式不會合併，會請你換一個編號。
+## 刪除
+- 刪幾顆 die：在「明細」選取後按「刪除選取 (Delete)」，或按鍵盤 Delete。
+- 刪整次量測：在「Bin 統計」點那次量測，按「刪除這次量測」。
+- 刪除前都會先問。刪掉之後不能復原。
+
+# 對比兩次量測
+用來看同一片 wafer 重測前後，哪幾顆 die 的 Bin 變了。
+1. 到「對比」分頁，在「Wafer ID」選要看的那片。
+2. 程式會把最早的那次放在「之前 (A)」，最晚的放在「之後 (B)」。可以自己從下拉選單改。
+3. 選反了就按「A、B 對調」。
+4. 左邊「Bin 變化統計」：每種變化一列，例如 Bin 2 → Bin 1，有數量和 Die 編號。
+5. 點其中一列，下方會列出完整的 die 清單，可以按「複製 Die 清單」。
+6. 右邊「每顆 Die 前後對照」：每顆 die 一列，有之前的 Bin、之後的 Bin 和結果。
+7. 勾「只看有差異的」，右邊只留下有差異的 die。
+## 「B 沒出現的 die」怎麼算
+依重測時的記法選一種：
+- 「視為沒重測（B 只記重測的那幾顆）」：B 沒出現的 die 不算差異，用灰色顯示。
+- 「視為 B 沒有記錄（兩次都整片記）」：B 沒出現的 die 算差異，用橘色顯示。
+## 底色代表什麼
+- 黃：Bin 有變
+- 橘：其中一次沒有記錄
+- 灰：沒重測
+- 沒有底色：不變
+## 匯出對比結果
+按「匯出對比 Excel」會存成一個 .xlsx，底色和畫面相同，可以直接列印。
+- 工作表「對比摘要」：A、B 是哪兩次、結果、Bin 變化統計。
+- 工作表「每顆 Die 對照」：每顆 die 一列。
+- 有勾「只看有差異的」時，第二個工作表只放有差異的 die。
+
+# 匯出和匯入
+## 匯出
+按「記錄」分頁右上的「匯出」，選一種：
+- 「Excel 報表 (.xlsx)」：給人看和列印用，已經排好版。不能再匯入。
+- 「CSV 明細」：每顆 die 一列。可以再匯入。
+- 「CSV Bin 統計表」：每個 Bin 一列，附 Die 編號清單。可以再匯入。
+- 「CSV Bin 數量表」：只有各 Bin 的顆數，沒有 die 編號。不能匯入。
+匯出的是目前篩選後顯示的資料。要匯出全部，先按「清除篩選」。
+選單最下面的「匯出說明：哪一種做什麼用...」有對照表。
+## 匯入
+1. 按「匯入 CSV」，選本程式匯出的「CSV 明細」或「CSV Bin 統計表」檔案。
+2. 程式會先顯示：新的記錄幾顆、Bin 相同的幾顆、Bin 不同的幾顆。
+3. 有 Bin 不同的時候，選用檔案覆蓋、保留現有、或不匯入。
+- 匯入只會加入和更新，不會刪掉現有的記錄。
+- 檔案裡只要有一列看不懂，整個檔案都不會匯入，程式會說是第幾列。
+- 匯入前會自動備份一份目前的資料。
+
+# 資料存在哪裡
+- 記錄存在程式（或 exe）同一個資料夾的 bin_records.json。
+- 每次新增、修改、刪除都會自動存檔，不用另外按儲存。
+- 資料檔的完整位置顯示在本分頁最上面。
+- 建議定期把 bin_records.json 複製一份到別的地方備份。
+- 匯入前的自動備份在同一個資料夾，檔名是 bin_records.before_import_日期_時間.json。
+
+# 視窗和外觀
+- 視窗可以自由拉大小，字和表格會跟著放大縮小。
+- 「記錄」分頁右上的「A-」和「A+」調整字體大小，也可以按 Ctrl 加減號。
+- 外觀預設跟著電腦的深色或淺色設定。
+- 要固定，在「設定」選「外觀：固定淺色」或「外觀：固定深色」。
+- 不想讓字體跟著視窗變，在「設定」取消勾選「字體跟著視窗大小縮放」。
+- 關閉程式時會記住視窗大小、位置、字體和外觀，下次開啟自動還原。
+
+# 打包成 .exe
+打包成單一 exe 之後，機台電腦不用安裝 Python 就能執行。
+1. 找一台有 Python 的電腦，在程式資料夾雙擊 build_exe.bat。
+2. 第一次打包時，它會問要不要安裝打包工具 PyInstaller，按 Enter 同意。這一步要能上網。
+3. 等一兩分鐘。完成後，dist 資料夾裡會有 WaferBinRecorder-版本號.exe。
+4. 把 exe 複製到機台電腦，雙擊就能執行。
+- 用 exe 執行時，bin_records.json 和設定檔存在 exe 所在的資料夾。
+- 建議把 exe 放在專用的資料夾，資料檔會產生在它旁邊。
+- 換新版時，把新的 exe 放進同一個資料夾，資料會接續使用。
+- 程式每出一個新版本都要重新打包一次。
+
+# 常見問題
+## 重測的結果記到 Run 1 去了怎麼辦
+重測和第一次不同天或不同 Tool：它已經是分開的一次量測，只是 Run 不對。
+在「Bin 統計」點重測的那次量測，按「修改 Run」，改成 2。
+重測和第一次同一天、同一台 Tool，新增時又按了是：第一次的 Bin 已經被改掉。
+1. 在「明細」選那幾顆 die，按「改選取的 Bin」，改回第一次的 Bin。
+2. 把「Run」改成 2，重新輸入重測的結果。
+## 對比分頁說只有一次量測
+這片 wafer 目前只記了一次量測，沒有東西可以比。
+重測時在「記錄」分頁把「Run」改成 2 再記一次，就能回來對比。
+兩次的 Wafer ID 要一樣，才會算同一片。
+## 用 Excel 開 CSV，資料擠在一起
+這是正常的。CSV 沒有欄寬和底色，是給「匯入 CSV」讀的。
+要給人看或列印，請匯出「Excel 報表 (.xlsx)」。
+## 要把資料搬到另一台電腦
+整份搬過去：先關掉另一台的程式，把 bin_records.json 複製到它的程式（或 exe）資料夾。
+另一台原本的記錄會被取代。
+要和另一台現有的記錄合併：
+1. 在這台按「清除篩選」，再按「匯出」選「CSV 明細」。
+2. 在另一台按「匯入 CSV」，選這個檔案。
+## 匯錯了怎麼還原
+1. 關掉程式。
+2. 在資料夾找到匯入前的備份 bin_records.before_import_日期_時間.json。
+3. 把現在的 bin_records.json 改成別的檔名。
+4. 把備份改名成 bin_records.json，再開啟程式。
+## 視窗跑到畫面外或大小怪怪的
+關掉程式，刪除資料夾裡的 bin_recorder_settings.json，再重新開啟。記錄不會受影響。
+"""
+# HELP_TEXT_END
+
+
+def parse_help(text):
+    """把使用說明文字拆成 [(種類, 文字), ...]，種類是 h1、h2、bullet、step、body、gap。"""
+    out = []
+    for line in text.strip("\n").split("\n"):
+        line = line.rstrip()
+        if not line:
+            if out and out[-1][0] != "gap":  # 連續空行只算一個
+                out.append(("gap", ""))
+        elif line.startswith("## "):
+            out.append(("h2", line[3:].strip()))
+        elif line.startswith("# "):
+            out.append(("h1", line[2:].strip()))
+        elif line.startswith("- "):
+            out.append(("bullet", line[2:].strip()))
+        elif re.match(r"\d+\. ", line):
+            out.append(("step", line))
+        else:
+            out.append(("body", line))
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -1014,6 +1216,9 @@ class App(tk.Tk):
                 f.configure(family=family)
         self.bold_font = tkfont.nametofont("TkDefaultFont").copy()
         self.bold_font.configure(weight="bold")
+        self.h1_font = self.bold_font.copy()   # 使用說明頁的大標題、小標題、段落間距
+        self.h2_font = self.bold_font.copy()
+        self.gap_font = tkfont.nametofont("TkDefaultFont").copy()
         self.option_add("*TCombobox*Listbox.font", "TkDefaultFont")
         self._apply_font_size()
 
@@ -1021,11 +1226,15 @@ class App(tk.Tk):
         for f in self.fonts:
             f.configure(size=self.font_size)
         self.bold_font.configure(size=self.font_size)
+        self.h1_font.configure(size=self.font_size + 4)
+        self.h2_font.configure(size=self.font_size + 1)
+        self.gap_font.configure(size=max(3, self.font_size // 2))
         row_h = tkfont.nametofont("TkDefaultFont").metrics("linespace") + max(4, int(self.font_size * 0.8))
         self.style.configure("Treeview", rowheight=row_h)
         self.style.configure("Treeview.Heading", font=self.bold_font)
         self.style.configure("Add.TButton", font=self.bold_font)
         self._apply_column_widths()
+        self._style_help_tags()
 
     def _apply_column_widths(self):
         """欄寬跟著字體大小算，字體變大時內容才不會被切掉。"""
@@ -1185,6 +1394,9 @@ class App(tk.Tk):
         self.tree_rec.tag_configure("even", background=c["field"])
         self.tree_rec.tag_configure("odd", background=c["odd"])
         self.style_text(self.txt_cmp)
+        self.style_text(self.txt_help)
+        st.configure("Version.TLabel", foreground=c["accent"])
+        self._style_help_tags()
         for tree in (self.tree_cmp_sum, self.tree_cmp_die):
             tree.tag_configure("same", background=c["field"])
             tree.tag_configure("changed", background=c["cmp_changed"], font=self.bold_font)
@@ -1428,6 +1640,7 @@ class App(tk.Tk):
             .grid(row=1, column=0, sticky="ew")
 
         self._build_compare_page()
+        self._build_help_page()
         self.nb.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._apply_column_widths()
 
@@ -1672,6 +1885,56 @@ class App(tk.Tk):
             messagebox.showerror(APP_TITLE, "匯出失敗：%s\n（檔案如果正在 Excel 開著，請先關掉）" % exc)
             return
         self.var_status.set("已匯出對比 Excel%s：%s" % ("（Die 對照只含有差異的）" if only_diff else "", path))
+
+    # ---- 使用說明頁 ----------------------------------------------------------
+
+    def _build_help_page(self):
+        page = self.page_help = ttk.Frame(self.nb)
+        self.nb.add(page, text="使用說明")
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(1, weight=1)
+
+        head = ttk.Frame(page, padding=(16, 12, 16, 8))
+        head.grid(row=0, column=0, sticky="ew")
+        head.columnconfigure(0, weight=1)
+        ttk.Label(head, text="Wafer Bin 記錄工具", font=self.h1_font).grid(row=0, column=0, sticky="w")
+        self.lbl_version = ttk.Label(head, text="版本 %s" % APP_VERSION, font=self.h1_font, style="Version.TLabel")
+        self.lbl_version.grid(row=0, column=1, sticky="e")
+        how = "打包好的執行檔 (.exe)" if FROZEN else "Python %s" % platform.python_version()
+        self.lbl_about = ttk.Label(
+            head, style="Muted.TLabel", justify="left",
+            text="資料檔：%s\n執行方式：%s　｜　授權：MIT License" % (DATA_FILE, how))
+        self.lbl_about.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        body = ttk.Frame(page, padding=(10, 0, 10, 8))
+        body.grid(row=1, column=0, sticky="nsew")
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+        self.txt_help = tk.Text(body, wrap="word", state="disabled", font="TkTextFont", cursor="arrow",
+                                padx=20, pady=12)
+        self.txt_help.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(body, orient="vertical", command=self.txt_help.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        self.txt_help.configure(yscrollcommand=sb.set)
+
+        self.txt_help.configure(state="normal")
+        for kind, text in parse_help(HELP_TEXT):
+            self.txt_help.insert("end", ("•  " + text if kind == "bullet" else text) + "\n", kind)
+        self.txt_help.configure(state="disabled")
+
+    def _style_help_tags(self):
+        """使用說明的排版：標題大小、縮排、顏色都跟著字體和深淺色。"""
+        if not hasattr(self, "txt_help"):
+            return
+        c = self.colors
+        unit = tkfont.nametofont("TkTextFont").measure("中")
+        t = self.txt_help
+        t.tag_configure("h1", font=self.h1_font, foreground=c["accent"], spacing1=unit, spacing3=unit // 3)
+        t.tag_configure("h2", font=self.h2_font, foreground=c["fg"], spacing1=unit // 2, spacing3=unit // 4)
+        t.tag_configure("body", spacing1=2, spacing2=2, spacing3=2)
+        t.tag_configure("step", lmargin1=unit // 2, lmargin2=int(unit * 1.9), spacing1=2, spacing2=2, spacing3=2)
+        t.tag_configure("bullet", lmargin1=unit, lmargin2=int(unit * 2.3), spacing1=2, spacing2=2, spacing3=2)
+        t.tag_configure("gap", font=self.gap_font)
 
     # ---- 對話框（測試時可以替換）----------------------------------------------
 
@@ -2354,6 +2617,10 @@ class App(tk.Tk):
 
 
 def main():
+    if "--version" in sys.argv[1:]:  # 給打包腳本和除錯用：印出版本和資料夾就結束，不開視窗
+        print(APP_VERSION)
+        print(BASE_DIR)
+        return
     if sys.platform == "win32":  # 高解析度螢幕上字才不會糊
         try:
             import ctypes

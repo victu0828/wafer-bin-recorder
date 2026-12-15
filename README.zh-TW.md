@@ -7,7 +7,8 @@
 
 - 只需要 Python 3.7 以上和內建的 tkinter，不用安裝任何套件
 - 目前版本和每一版改了什麼：見 [CHANGELOG.md](CHANGELOG.md)
-- 完整使用說明：見 [README.txt](README.txt)
+- 完整使用說明：見 [README.txt](README.txt)；程式裡也有「使用說明」分頁，會顯示版本號
+- 可以打包成不需要 Python 的單一 `.exe`：見[打包成 .exe](#打包成-exe)
 
 ## 執行
 
@@ -25,13 +26,30 @@ python bin_recorder.py
 | --- | --- |
 | `bin_recorder.py` | 程式本體 |
 | `run_bin_recorder.bat` | Windows 啟動檔 |
+| `build_exe.bat` | 把程式打包成單一 `.exe`（雙擊執行） |
+| `build_exe.py` | 打包的實際步驟，由 `build_exe.bat` 呼叫 |
 | `README.txt` | 使用說明（中文） |
 | `CHANGELOG.md` | 每一版的更新記錄 |
 | `release.py` | 發布新版本用的小工具（改版本號、寫更新記錄、commit、打 tag） |
 | `LICENSE` | 授權條款（MIT） |
 
-記錄資料 `bin_records.json`、個人設定、匯出的 CSV / Excel、免安裝 Python 資料夾
-都列在 `.gitignore` 裡，不會進版本控制。
+記錄資料 `bin_records.json`、個人設定、匯出的 CSV / Excel、免安裝 Python 資料夾、
+打包產生的 `build/` 和 `dist/` 都列在 `.gitignore` 裡，不會進版本控制。
+
+## 打包成 .exe
+
+在一台有完整 Python（含 tkinter 和 pip）的 Windows 電腦上雙擊 `build_exe.bat`，或執行：
+
+```
+python build_exe.py
+```
+
+第一次執行會問要不要安裝 [PyInstaller](https://pyinstaller.org/)，這一步需要網路。
+完成後會產生 `dist\WaferBinRecorder-版本號.exe`，這個檔案在沒有 Python 的電腦上也能直接執行。
+
+- `.exe` 會把 `bin_records.json` 和設定檔存在它所在的資料夾，所以請放在專用的資料夾裡。
+- 每次出新版本都要重新打包，`.exe` 不會自己更新。
+- 有些防毒軟體會對剛打包、沒有簽章的執行檔跳出警告。
 
 ## 版本號
 

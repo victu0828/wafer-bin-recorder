@@ -15,6 +15,11 @@ bin_compare_*.xlsx
 /python/
 /WPy*/
 
+# build_exe.bat 打包產生的資料夾和檔案
+/build/
+/dist/
+*.spec
+
 # Python 和系統產生的雜檔
 __pycache__/
 *.pyc
